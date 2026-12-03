@@ -1,0 +1,247 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import CodeMirror from "@uiw/react-codemirror";
+import { python } from "@codemirror/lang-python";
+import { keymap } from "@codemirror/view";
+import { api, fmt, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
+import { pyRunner, type RunResult } from "../pyRunner";
+import ReviewCard from "../components/ReviewCard";
+
+const codeKey = (taskId: number, studentId: number) => `codeassess:code:${taskId}:${studentId}`;
+
+export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: boolean }) {
+  const isTeacher = me.role === "teacher";
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
+  const [taskId, setTaskId] = useState<number | null>(null);
+  const [studentId, setStudentId] = useState<number | null>(null);
+  const [code, setCode] = useState("");
+  const [run, setRun] = useState<RunResult | null>(null);
+  const [busy, setBusy] = useState<"" | "run" | "tests" | "review">("");
+  const [review, setReview] = useState<Review | null>(null);
+  const [useLlm, setUseLlm] = useState(true);
+  const [history, setHistory] = useState<SubmissionRow[]>([]);
+  const [error, setError] = useState("");
+  const [newStudent, setNewStudent] = useState("");
+
+  useEffect(() => {
+    const studentsReq: Promise<Student[]> = isTeacher
+      ? api.students()
+      : Promise.resolve(me.student_id ? [{ id: me.student_id, name: me.name, group_name: "" }] : []);
+    Promise.all([api.tasks(), studentsReq])
+      .then(([t, s]) => {
+        setTasks(t);
+        setStudents(s);
+        setTaskId(t[0]?.id ?? null);
+        setStudentId(s[0]?.id ?? null);
+      })
+      .catch((e) => setError(`Не удалось загрузить данные: ${e.message}`));
+  }, [isTeacher, me]);
+
+  const task = useMemo(() => tasks.find((t) => t.id === taskId) ?? null, [tasks, taskId]);
+
+  useEffect(() => {
+    if (!task || !studentId) return;
+    setCode(localStorage.getItem(codeKey(task.id, studentId)) ?? task.starter_code);
+    setRun(null);
+    setReview(null);
+    api.submissions({ task_id: task.id, student_id: studentId }).then(setHistory).catch(() => setHistory([]));
+  }, [task, studentId]);
+
+  const onChange = (v: string) => {
+    setCode(v);
+    if (task && studentId) localStorage.setItem(codeKey(task.id, studentId), v);
+  };
+
+  const execute = useCallback(
+    async (withTests: boolean): Promise<RunResult | null> => {
+      if (!task) return null;
+      setBusy(withTests ? "tests" : "run");
+      setError("");
+      try {
+        const r = await pyRunner.run(code, withTests ? { functionName: task.function_name, tests: task.tests } : {});
+        setRun(r);
+        return r;
+      } catch (e) {
+        setError(`Python недоступен: ${(e as Error).message}`);
+        return null;
+      } finally {
+        setBusy("");
+      }
+    },
+    [code, task],
+  );
+
+  const checkWithAi = async () => {
+    if (!task || !studentId) return;
+    const r = await execute(true);
+    if (!r) return;
+    setBusy("review");
+    try {
+      const res = await api.submit({
+        task_id: task.id, student_id: studentId, code, stdout: r.stdout,
+        stderr: [r.stderr, r.error].filter(Boolean).join("\n"), test_results: r.tests, use_llm: useLlm,
+      });
+      setReview(res.review);
+      setHistory(await api.submissions({ task_id: task.id, student_id: studentId }));
+    } catch (e) {
+      setError(`Ошибка проверки: ${(e as Error).message}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const addStudent = async () => {
+    if (newStudent.trim().length < 2) return;
+    const s = await api.createStudent(newStudent.trim(), "ПИ-21");
+    setStudents((prev) => [...prev, s].sort((a, b) => a.name.localeCompare(b.name)));
+    setStudentId(s.id);
+    setNewStudent("");
+  };
+
+  const runKeys = useMemo(
+    () => keymap.of([{ key: "Ctrl-Enter", run: () => { execute(false); return true; } }]),
+    [execute],
+  );
+
+  const passed = run?.tests.filter((t) => t.passed).length ?? 0;
+
+  return (
+    <div className="practicum">
+      <aside className="panel">
+        {isTeacher ? (
+          <>
+            <h4>Обучающийся</h4>
+            <select style={{ width: "100%", margin: "8px 0" }} value={studentId ?? ""} onChange={(e) => setStudentId(Number(e.target.value))}>
+              {students.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.group_name}</option>)}
+            </select>
+            <div className="row" style={{ marginBottom: 16 }}>
+              <input type="text" placeholder="Новый студент" value={newStudent} onChange={(e) => setNewStudent(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+              <button className="btn" onClick={addStudent}>+</button>
+            </div>
+          </>
+        ) : (
+          <div style={{ marginBottom: 16 }}>
+            <h4>Обучающийся</h4>
+            <div style={{ marginTop: 6 }}><b>{me.name}</b></div>
+            <div className="muted small">{me.email}</div>
+          </div>
+        )}
+        <h4>Задания</h4>
+        <div className="task-list" style={{ marginTop: 8 }}>
+          {tasks.map((t) => (
+            <button key={t.id} className={`task-item ${t.id === taskId ? "active" : ""}`} onClick={() => setTaskId(t.id)}>
+              <div className="t">{t.title}</div>
+              <div className="muted small">{t.topic} · {t.tests.length} тестов</div>
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <section>
+        {error && <div className="notice error" style={{ marginBottom: 12 }}>{error}</div>}
+        {task && (
+          <div className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>{task.title}</h2>
+                <span className="chip">{task.topic}</span> <span className="muted small mono">{task.function_name}()</span>
+              </div>
+            </div>
+            <p style={{ marginTop: 0 }}>{task.description}</p>
+            <details>
+              <summary className="muted small" style={{ cursor: "pointer" }}>Примеры тестов</summary>
+              <ul className="mono">
+                {task.tests.filter((t) => t.kind === "basic").map((t, i) => (
+                  <li key={i}>{task.function_name}({t.args.map(fmt).join(", ")}) → {fmt(t.expected)}</li>
+                ))}
+              </ul>
+              <div className="muted small">+ скрытые граничные случаи ({task.tests.filter((t) => t.kind === "edge").length})</div>
+            </details>
+          </div>
+        )}
+
+        <div className="panel">
+          <div className="editor-wrap">
+            <CodeMirror value={code} height="340px" extensions={[python(), runKeys]} onChange={onChange} basicSetup={{ tabSize: 4 }} />
+          </div>
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="btn" disabled={!!busy} onClick={() => execute(false)}>{busy === "run" ? "Выполняется…" : "▶ Запустить"}</button>
+            <button className="btn" disabled={!!busy} onClick={() => execute(true)}>{busy === "tests" ? "Тесты…" : "Прогнать тесты"}</button>
+            <button className="btn primary" disabled={!!busy || !studentId} onClick={checkWithAi}>
+              {busy === "review" ? "ИИ проверяет…" : "Проверить ИИ и сохранить"}
+            </button>
+            <label className="row small muted" title={llmAvailable ? "" : "Ключ Claude API не настроен — будет использована эвристическая проверка"}>
+              <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} disabled={!llmAvailable} />
+              LLM-ревью {llmAvailable ? "" : "(недоступно)"}
+            </label>
+            <span className="spacer" />
+            <button className="btn ghost small" onClick={() => task && onChange(task.starter_code)}>Сбросить код</button>
+            <span className="muted small">Ctrl+Enter — запуск</span>
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-head">
+            <h3>Консоль</h3>
+            {run && <span className="muted small">{run.durationMs} мс</span>}
+          </div>
+          <pre className="console">
+            {!run && <span className="sys">Нажмите «Запустить», чтобы выполнить код в браузере (Pyodide/WebAssembly).</span>}
+            {run?.stdout}
+            {run?.stderr && <span className="err">{run.stderr}</span>}
+            {run?.error && <span className="err">{run.error}</span>}
+            {run && !run.stdout && !run.stderr && !run.error && <span className="sys">(нет вывода)</span>}
+          </pre>
+          {run && run.tests.length > 0 && <TestsTable tests={run.tests} passed={passed} fn={task?.function_name ?? ""} />}
+        </div>
+      </section>
+
+      <aside>
+        <ReviewCard review={review} busy={busy === "review"} />
+        <div className="panel">
+          <h3 style={{ marginBottom: 8 }}>История попыток</h3>
+          {history.length === 0 && <div className="muted small">Попыток пока нет.</div>}
+          <table>
+            <tbody>
+              {history.slice(0, 10).map((h) => (
+                <tr key={h.id}>
+                  <td className="small muted">{h.created_at.slice(5, 16)}</td>
+                  <td className="small">{h.tests_passed}/{h.tests_total} тестов</td>
+                  <td className="small"><span className="chip gray">{h.mode}</span></td>
+                  <td className="num"><b>{h.score.toFixed(0)}</b></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function TestsTable({ tests, passed, fn }: { tests: TestResult[]; passed: number; fn: string }) {
+  return (
+    <>
+      <div className="row" style={{ margin: "12px 0 6px" }}>
+        <h3>Тесты</h3>
+        <span className={passed === tests.length ? "pass" : "fail"}>{passed}/{tests.length} пройдено</span>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Вызов</th><th>Ожидалось</th><th>Получено</th><th>Тип</th><th /></tr>
+        </thead>
+        <tbody>
+          {tests.map((t, i) => (
+            <tr key={i}>
+              <td className="mono">{fn}({t.args.map(fmt).join(", ")})</td>
+              <td className="mono">{fmt(t.expected)}</td>
+              <td className="mono">{t.error ? <span className="fail">{t.error}</span> : fmt(t.actual)}</td>
+              <td><span className={`chip ${t.kind === "edge" ? "medium" : "gray"}`}>{t.kind === "edge" ? "граничный" : "базовый"}</span></td>
+              <td className={t.passed ? "pass" : "fail"}>{t.passed ? "✓" : "✗"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}

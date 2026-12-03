@@ -1,0 +1,84 @@
+# Развёртывание: Netlify + Render + Supabase (бесплатно)
+
+```
+Браузер ──► Netlify (React, статика)
+   │  Pyodide выполняет Python прямо в браузере
+   ├──► Supabase Auth (вход, регистрация) ──► JWT
+   └──► Render (FastAPI, Authorization: Bearer <JWT>) ──► Supabase Postgres
+                                                     └──► Gemini API (ключ только здесь)
+```
+
+Netlify и Render забирают код из GitHub, поэтому сначала залейте проект в репозиторий
+(файлы `.env` и `.venv` исключены через `.gitignore` — проверьте, что ключ не попал в коммит).
+
+## 1. Supabase — база данных и вход
+
+1. Зарегистрируйтесь на https://supabase.com → **New project**. Придумайте и сохраните пароль базы.
+2. **Project Settings → API** (или **Connect**): скопируйте
+   - **Project URL** — `https://<ref>.supabase.co` → это `SUPABASE_URL` / `VITE_SUPABASE_URL`;
+   - **Publishable key** (`sb_publishable_…`, в старых проектах — `anon` key) → `VITE_SUPABASE_PUBLISHABLE_KEY`.
+     Этот ключ публичный, его можно отдавать в браузер. **Secret / service_role key никуда не копируйте.**
+3. **Connect → Connection string → Session pooler** — скопируйте URI и подставьте пароль базы.
+   Это `DATABASE_URL`. Нужен именно pooler: прямое подключение работает только по IPv6, а Render — IPv4.
+4. **Authentication → URL Configuration**: в **Site URL** укажите адрес сайта на Netlify (после шага 3),
+   иначе ссылки подтверждения email будут вести на localhost.
+5. Таблицы создаст сам бэкенд при первом запуске (и включит на них RLS, чтобы их не было видно через
+   REST API Supabase по публичному ключу).
+
+Ограничения бесплатного плана: 500 МБ базы, 50 000 активных пользователей в месяц; проект ставится на
+паузу после ~7 дней без запросов — тогда нажмите **Restore** в панели Supabase.
+
+## 2. Render — бэкенд (FastAPI)
+
+1. https://render.com → вход через GitHub → **New → Blueprint** → выберите репозиторий.
+   Render прочитает `render.yaml` и попросит значения переменных:
+
+   | Переменная | Значение |
+   |---|---|
+   | `DATABASE_URL` | Session pooler URI из Supabase (шаг 1.3) |
+   | `SUPABASE_URL` | Project URL (шаг 1.2) |
+   | `TEACHER_EMAILS` | email преподавателей через запятую — они получат роль «преподаватель» |
+   | `CORS_ORIGINS` | адрес сайта на Netlify, например `https://codeassess.netlify.app` (можно вписать после шага 3) |
+   | `GEMINI_API_KEY` | ключ из Google AI Studio |
+
+2. После деплоя откройте `https://<имя>.onrender.com/api/health` — должно быть
+   `"database": "postgres"`, `"auth_enabled": true`, `"llm": {"available": true, "provider": "gemini"}`.
+
+Бесплатный сервис засыпает через 15 минут без запросов; первый запрос после этого ждёт до минуты.
+
+## 3. Netlify — интерфейс
+
+1. https://app.netlify.com → **Add new site → Import an existing project** → GitHub → репозиторий.
+   Настройки сборки берутся из `netlify.toml` (папка `frontend`, публикуется `dist`).
+2. **Site configuration → Environment variables**:
+
+   | Переменная | Значение |
+   |---|---|
+   | `VITE_API_URL` | `https://<имя>.onrender.com` (без `/` в конце) |
+   | `VITE_SUPABASE_URL` | Project URL |
+   | `VITE_SUPABASE_PUBLISHABLE_KEY` | Publishable key |
+
+3. **Deploys → Trigger deploy** (переменные `VITE_*` встраиваются при сборке, поэтому после их изменения
+   нужен новый деплой).
+4. Впишите адрес сайта в `CORS_ORIGINS` на Render и в **Site URL** в Supabase.
+
+## 4. Первый вход
+
+1. Откройте сайт → «Регистрация» → подтвердите email из письма → войдите.
+2. Аккаунт с email из `TEACHER_EMAILS` видит все разделы; остальные — студенты: только «Практикум»,
+   свои попытки и свои оценки.
+3. Чтобы сделать кого-то преподавателем позже — добавьте email в `TEACHER_EMAILS` на Render;
+   роль обновится при следующем входе.
+
+## OULAD на хостинге
+
+Без файлов используется встроенный демо-срез. Полный `studentVle.csv` (~450 МБ) в бесплатные лимиты не
+помещается; для реальных данных положите в `backend/data/oulad/` три небольших файла
+(`studentInfo.csv`, `assessments.csv`, `studentAssessment.csv`) и, если нужны клики VLE, локально
+сгенерированный кэш `_vle_clicks_cache.csv`, затем уберите строку `backend/data/oulad/*.csv` из
+`.gitignore` и закоммитьте их.
+
+## Локальный запуск (как раньше)
+
+Без переменных Supabase вход отключён, база — локальный SQLite, все действуют как преподаватель.
+Секреты для локального запуска — в `backend/.env` (образец: `backend/.env.example`).

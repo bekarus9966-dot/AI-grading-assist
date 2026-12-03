@@ -1,0 +1,10 @@
+backend/.venv/
+backend/*.db
+backend/data/oulad/*.csv
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+backend/.env
+frontend/.env.local
+*.tsbuildinfo
+.impeccable/
