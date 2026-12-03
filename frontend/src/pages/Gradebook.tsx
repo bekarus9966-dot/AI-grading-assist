@@ -3,9 +3,11 @@ import { api, fmtDate, LEVEL_COLOR, scoreLevel, type GradeCell, type Gradebook, 
 import ProgressView from "./Progress";
 import Difficulty from "../components/Difficulty";
 import ImportStudents from "../components/ImportStudents";
+import SubmissionViewer from "../components/SubmissionViewer";
+import TaskStats from "../components/TaskStats";
 import { applyFilter, TaskFilterBar, useStoredFilter } from "../components/TaskFilters";
 
-type Tab = "grades" | "similarity";
+type Tab = "grades" | "tasks" | "similarity";
 
 export default function GradebookPage() {
   const [tab, setTab] = useState<Tab>("grades");
@@ -26,11 +28,14 @@ export default function GradebookPage() {
           </label>
           <div className="source-tabs">
             <button className={tab === "grades" ? "active" : ""} onClick={() => setTab("grades")}>Оценки</button>
+            <button className={tab === "tasks" ? "active" : ""} onClick={() => setTab("tasks")}>По заданиям</button>
             <button className={tab === "similarity" ? "active" : ""} onClick={() => setTab("similarity")}>Похожие решения</button>
           </div>
         </div>
       </div>
-      {tab === "grades" ? <Grades group={group} onGroupsChange={setGroups} /> : <SimilarityTab group={group} />}
+      {tab === "grades" && <Grades group={group} onGroupsChange={setGroups} />}
+      {tab === "tasks" && <TaskStats group={group} />}
+      {tab === "similarity" && <SimilarityTab group={group} />}
     </>
   );
 }
@@ -191,6 +196,7 @@ function GradeEditor({ student, task, cell, onClose, onSaved }: {
   const [comment, setComment] = useState(cell.comment);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [viewing, setViewing] = useState(false);
 
   const save = async (value: number | null) => {
     setBusy(true);
@@ -222,6 +228,11 @@ function GradeEditor({ student, task, cell, onClose, onSaved }: {
           <dt>Сдано</dt><dd>{cell.submitted_at ? fmtDate(cell.submitted_at) : "—"}{cell.late && <span className="chip low" style={{ marginLeft: 6 }}>после срока</span>}</dd>
           <dt>Итог сейчас</dt><dd><b>{cell.final ?? "—"}</b></dd>
         </dl>
+        {cell.submission_id && (
+          <button className="btn small" style={{ marginBottom: 10 }} onClick={() => setViewing(true)}>
+            Открыть решение: код, изменения, комментарии к строкам
+          </button>
+        )}
         <label className="field">Ручная оценка (0–100)
           <input type="number" min={0} max={100} value={score} onChange={(e) => setScore(e.target.value)} placeholder="оставьте пустым — итог по AI" />
         </label>
@@ -234,6 +245,11 @@ function GradeEditor({ student, task, cell, onClose, onSaved }: {
           {cell.override !== null && <button className="btn" disabled={busy} onClick={() => save(null)}>Вернуть оценку AI</button>}
         </div>
       </div>
+      {viewing && cell.submission_id && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <SubmissionViewer submissionId={cell.submission_id} isTeacher onClose={() => setViewing(false)} />
+        </div>
+      )}
     </div>
   );
 }

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import RubricEditor, { rubricError } from "../components/RubricEditor";
 import { applyFilter, TaskFilterBar, useStoredFilter } from "../components/TaskFilters";
 import CodeMirror from "@uiw/react-codemirror";
 import { python } from "@codemirror/lang-python";
 import Difficulty from "../components/Difficulty";
-import { api, DIFFICULTY, fmtDate, toDate, type Group, type Task, type TaskBulk, type TaskInput, type TaskTest } from "../api";
+import { api, DEFAULT_RUBRIC, DIFFICULTY, fmtDate, fullRubric, toDate, type Group, type Rubric, type Task, type TaskBulk, type TaskInput, type TaskTest, type TasksFile } from "../api";
 import { pyRunner } from "../pyRunner";
 
 interface TestRow { args: string; expected: string; kind: "basic" | "edge" }
@@ -12,7 +13,7 @@ const EMPTY: TaskInput = {
   title: "", topic: "", description: "", function_name: "solve",
   starter_code: "def solve(x):\n    \"\"\"Опишите, что возвращает функция.\"\"\"\n    pass\n",
   tests: [{ args: [1], expected: 1, kind: "basic" }],
-  deadline: null, max_attempts: null, group_name: null, published: true, difficulty: 1,
+  deadline: null, max_attempts: null, group_name: null, published: true, difficulty: 1, rubric: DEFAULT_RUBRIC,
 };
 
 const toRows = (tests: TaskTest[]): TestRow[] =>
@@ -21,7 +22,7 @@ const toRows = (tests: TaskTest[]): TestRow[] =>
 const toInput = (t: Task): TaskInput => ({
   title: t.title, topic: t.topic, description: t.description, function_name: t.function_name, starter_code: t.starter_code,
   tests: t.tests, deadline: t.deadline, max_attempts: t.max_attempts, group_name: t.group_name,
-  published: !!t.published, difficulty: t.difficulty,
+  published: !!t.published, difficulty: t.difficulty, rubric: fullRubric(t.rubric),
 });
 const snapshot = (f: TaskInput, r: TestRow[]) => JSON.stringify([f, r]);
 
@@ -49,6 +50,8 @@ export default function TasksPage() {
   const [bulkForm, setBulkForm] = useState<"" | "group" | "deadline">("");
   const [bulkValue, setBulkValue] = useState("");
   const [bulkMsg, setBulkMsg] = useState("");
+  const [exchange, setExchange] = useState<{ ok: boolean; text: string; details?: string[] } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   const load = () => api.tasks().then(setTasks).catch((e) => setError(e.message));
   useEffect(() => {
@@ -105,6 +108,40 @@ export default function TasksPage() {
     }
   };
 
+  const exportTasks = async () => {
+    const ids = picking && picked.size ? [...picked] : shown.map((t) => t.id);
+    if (!ids.length) return;
+    try {
+      await api.exportTasks(ids);
+      setExchange({ ok: true, text: `Выгружено заданий: ${ids.length}. Файл можно импортировать в другом курсе или у коллеги.` });
+    } catch (e) {
+      setExchange({ ok: false, text: `Экспорт не удался: ${(e as Error).message}` });
+    }
+  };
+
+  const importTasks = async (file: File) => {
+    setExchange(null);
+    try {
+      let data: TasksFile;
+      try {
+        data = JSON.parse(await file.text());
+      } catch {
+        throw new Error("Это не JSON-файл.");
+      }
+      const r = await api.importTasks(data);
+      await load();
+      setExchange({
+        ok: r.errors.length === 0,
+        text: `Импорт: создано ${r.created.length} (как черновики)${r.skipped.length ? `, пропущено повторов ${r.skipped.length}` : ""}${r.errors.length ? `, ошибок ${r.errors.length}` : ""}.`,
+        details: [...r.skipped.map((t) => `Уже есть: ${t}`), ...r.errors],
+      });
+    } catch (e) {
+      setExchange({ ok: false, text: `Импорт не удался: ${(e as Error).message}` });
+    } finally {
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  };
+
   const set = <K extends keyof TaskInput>(k: K, v: TaskInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   /** Renaming the function renames it in the starter code too, so the template always matches the tests. */
   const renameFunction = (name: string) =>
@@ -143,13 +180,16 @@ export default function TasksPage() {
     }
   };
 
+  const rubric = fullRubric(form.rubric as Partial<Rubric> | undefined);
   const save = async () => {
     if (parsed.error) return setError(parsed.error);
+    const rErr = rubricError(rubric);
+    if (rErr) return setError(`Критерии оценки: ${rErr}`);
     setBusy("save");
     setError("");
     setMsg("");
     try {
-      const body = { ...form, tests: parsed.tests, group_name: form.group_name || null };
+      const body = { ...form, tests: parsed.tests, group_name: form.group_name || null, rubric: { ...rubric, criteria: rubric.criteria.map((c) => ({ ...c, name: c.name.trim() })) } };
       const saved = selected === "new" ? await api.createTask(body) : await api.updateTask(selected as number, body);
       await load();
       open(saved, true);
@@ -186,6 +226,23 @@ export default function TasksPage() {
             <button className="btn primary" onClick={() => open("new")}>+ Новое</button>
           </div>
         </div>
+        <div className="row small exchange">
+          <button className="btn small ghost" onClick={exportTasks} disabled={!shown.length}
+            title="Скачать задания с тестами в JSON-файл">
+            ⭳ Экспорт {picking && picked.size ? `выбранных (${picked.size})` : `показанных (${shown.length})`}
+          </button>
+          <button className="btn small ghost" onClick={() => fileInput.current?.click()} title="Загрузить задания из JSON-файла">⭱ Импорт</button>
+          <input ref={fileInput} type="file" accept="application/json,.json" hidden
+            onChange={(e) => e.target.files?.[0] && importTasks(e.target.files[0])} />
+        </div>
+        {exchange && (
+          <div className={`notice ${exchange.ok ? "info" : "error"} small`}>
+            {exchange.text}
+            {exchange.details && exchange.details.length > 0 && (
+              <details><summary>Подробнее</summary><ul>{exchange.details.map((d, i) => <li key={i}>{d}</li>)}</ul></details>
+            )}
+          </div>
+        )}
         <TaskFilterBar value={filter} onChange={setFilter} tasks={tasks} groups={groups.map((g) => g.group_name)}
           controls={["topic", "status", "group", "deadline", "activity", "sort"]} />
 
@@ -345,6 +402,8 @@ export default function TasksPage() {
               </div>
               {parsed.error && <div className="muted small fail" style={{ marginTop: 6 }}>{parsed.error}</div>}
             </div>
+
+            <RubricEditor value={rubric} onChange={(r) => set("rubric", r)} />
 
             <details>
               <summary className="muted small" style={{ cursor: "pointer" }}>Заполнить ожидаемые значения из эталонного решения</summary>

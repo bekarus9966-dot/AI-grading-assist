@@ -11,26 +11,81 @@ export interface Task {
   recommended?: string | null;
   /** Teacher task list only: attempts, students who tried, mean of their latest score. */
   stats?: { attempts: number; students: number; mean: number | null };
+  /** Grading rubric; {} = default weights. */
+  rubric?: Partial<Rubric>;
 }
+export type StdCriterion = "correctness" | "edge_cases" | "quality" | "style";
+export interface RubricCriterion { name: string; description: string; weight: number }
+export interface Rubric { weights: Record<StdCriterion, number>; criteria: RubricCriterion[] }
+export const DEFAULT_RUBRIC: Rubric = { weights: { correctness: 60, edge_cases: 15, quality: 15, style: 10 }, criteria: [] };
+export const STD_LABEL: Record<StdCriterion, string> = {
+  correctness: "Корректность", edge_cases: "Граничные случаи", quality: "Качество кода", style: "Стиль / PEP 8",
+};
+export const fullRubric = (r?: Partial<Rubric> | null): Rubric => ({
+  weights: { ...DEFAULT_RUBRIC.weights, ...(r?.weights ?? {}) }, criteria: r?.criteria ?? [],
+});
 /** Bulk change: only the fields present are changed; null clears deadline / group / attempt limit. */
 export interface TaskBulk {
   ids: number[]; published?: boolean; difficulty?: number;
   group_name?: string | null; deadline?: string | null; max_attempts?: number | null;
 }
-export type TaskInput = Omit<Task, "id" | "max_score" | "published" | "recommended" | "stats"> & { published: boolean };
+export type TaskInput = Omit<Task, "id" | "max_score" | "published" | "recommended" | "stats" | "rubric"> & { published: boolean; rubric?: Rubric | Record<string, never> };
 export const DIFFICULTY: Record<number, string> = { 1: "Базовый", 2: "Средний", 3: "Продвинутый" };
 export interface Student { id: number; name: string; group_name: string }
 export interface TestResult { args: unknown[]; expected: unknown; actual: unknown; passed: boolean; error: string | null; kind: string }
 export interface Issue { severity: "error" | "warning" | "info"; line: number | null; message: string; tag: string; label?: string }
+export type FallbackKind = "busy" | "quota" | "timeout" | "region" | "other";
 export interface Review {
-  mode: "llm" | "heuristic" | "seed"; model?: string; score: number; correctness: number; quality: number;
-  style: number; edge_cases: number; summary: string; issues: Issue[]; error_tags: string[]; fallback_reason?: string;
+  mode: "llm" | "heuristic" | "seed"; model?: string | null; score: number; correctness: number; quality: number;
+  style: number; edge_cases: number; summary: string; issues: Issue[]; error_tags: string[];
+  /** Teachers only: the raw reason the AI review failed. */
+  fallback_reason?: string | null;
+  fallback_kind?: FallbackKind | null;
+  /** Weights applied, percent: standard keys and "criterion:<name>". Empty for reviews saved before rubrics. */
+  weights?: Record<string, number>;
+  criteria?: { name: string; score: number; comment: string }[];
 }
+export type ReviewState = "pending" | "done";
 export interface SubmissionRow {
   id: number; task_id: number; task_title: string; topic: string; student_id: number; student_name: string;
   group_name: string; tests_passed: number; tests_total: number; created_at: string; mode: string; score: number;
   correctness: number; quality: number; style: number; edge_cases: number; summary: string; error_tags: string[];
+  review_state: ReviewState; model: string | null; comments: number;
 }
+export interface SubmissionDetail {
+  submission: { id: number; task_id: number; student_id: number; code: string; created_at: string; tests_passed: number;
+    tests_total: number; test_results: TestResult[]; review_state: ReviewState; stdout: string; stderr: string };
+  review: Review | null;
+  previous: { id: number; code: string; created_at: string; score: number | null; tests_passed: number; tests_total: number } | null;
+  task: { id: number; title: string; function_name: string };
+  student: Student;
+  number: number;
+}
+export interface CodeComment { id: number; line: number | null; author_role: "teacher" | "student"; author_name: string; text: string; created_at: string }
+export interface SubmitResult {
+  submission_id: number; tests_passed: number; tests_total: number; review: Review; review_state: ReviewState;
+  cached: boolean; attempts_used: number; late: boolean;
+}
+type Ref = { student: Pick<Student, "id" | "name" | "group_name">; task: { id: number; title: string } };
+export type AttentionItem =
+  | ({ kind: "question"; submission_id: number; at: string; text: string; line: number | null } & Ref)
+  | ({ kind: "no_ai"; submission_id: number; at: string; score: number } & Ref)
+  | ({ kind: "low"; submission_id: number; at: string; score: number; attempts: number; max_attempts: number | null } & Ref)
+  | { kind: "similar"; similarity: number; at: string; task: { id: number; title: string }; students: Pick<Student, "id" | "name" | "group_name">[]; submission_ids: number[] }
+  | { kind: "deadline" | "missed"; task: { id: number; title: string }; deadline: string; at: string; count: number; assigned: number; names: string[] };
+export interface Attention { items: AttentionItem[]; counts: Partial<Record<AttentionItem["kind"], number>>; thresholds: { low: number; similar: number } }
+export interface TaskStatRow {
+  task: { id: number; title: string; topic: string; difficulty: number; deadline: string | null; group_name: string | null };
+  assigned: number; submitted: number; graded: number; mean: number | null; pass_rate: number | null; attempts: number | null;
+  hints: number; late: number; missing: number; estimated_difficulty: number | null; mismatch: boolean;
+  failing_tests: { args: unknown[]; expected: unknown; kind: string; share: number; fails: number; total: number; error: string | null }[];
+}
+export interface TaskStats {
+  tasks: TaskStatRow[];
+  heatmap: { groups: string[]; topics: string[]; cells: Record<string, Record<string, { mean: number | null; n: number }>> };
+  thresholds: { pass: number; min_graded: number };
+}
+export interface TasksFile { format: string; version: number; tasks: Record<string, unknown>[] }
 export interface Health { status: string; database_ok?: boolean; llm: { available: boolean; provider: string | null; model: string | null; reason: string | null }; oulad_mode: "real" | "demo"; database: string; auth_enabled: boolean }
 export interface OuladMeta {
   mode: "real" | "demo"; data_dir: string; required_files: string[]; vle_available: boolean;
@@ -76,7 +131,10 @@ export interface AnalysisQuery {
   use_llm?: boolean;
 }
 
-export interface Me { id: string; email: string; name: string; role: "teacher" | "student"; student_id: number | null; group_name: string | null; auth_enabled: boolean }
+export interface Me {
+  id: string; email: string; name: string; role: "teacher" | "student"; student_id: number | null; group_name: string | null;
+  auth_enabled: boolean; notify: boolean | null; email_enabled: boolean;
+}
 
 export interface GradeCell {
   auto: number | null; hints: number; penalty: number; override: number | null; comment: string; final: number | null;
@@ -140,6 +198,19 @@ const withBody = <T,>(method: string) => (url: string, body: unknown) =>
 const post = <T,>(url: string, body: unknown) => withBody<T>("POST")(url, body);
 const put = <T,>(url: string, body: unknown) => withBody<T>("PUT")(url, body);
 
+/** Fetches a file through the authorised API and hands it to the browser as a download. */
+async function download(url: string, fallbackName: string) {
+  const res = await send(url);
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(cd)?.[1] ?? /filename="([^"]+)"/.exec(cd)?.[1] ?? fallbackName);
+  const href = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
 export const api = {
   health: () => request<Health>("/api/health"),
   me: () => request<Me>("/api/me"),
@@ -147,7 +218,19 @@ export const api = {
   students: () => request<Student[]>("/api/students"),
   createStudent: (name: string, group_name: string) => post<Student>("/api/students", { name, group_name }),
   submit: (body: { task_id: number; student_id: number | null; code: string; stdout: string; stderr: string; test_results: TestResult[]; use_llm: boolean }) =>
-    post<{ submission_id: number; tests_passed: number; tests_total: number; review: Review; attempts_used: number; late: boolean }>("/api/submissions", body),
+    post<SubmitResult>("/api/submissions", body),
+  reviewStatus: (id: number) => request<{ review_state: ReviewState; review: Review | null }>(`/api/submissions/${id}/review`),
+  retryReview: (id: number) => post<{ review_state: ReviewState }>(`/api/submissions/${id}/retry-review`, {}),
+  submission: (id: number) => request<SubmissionDetail>(`/api/submissions/${id}`),
+  comments: (id: number) => request<CodeComment[]>(`/api/submissions/${id}/comments`),
+  addComment: (id: number, body: { line: number | null; text: string }) => post<CodeComment>(`/api/submissions/${id}/comments`, body),
+  deleteComment: (id: number) => request<{ ok: boolean }>(`/api/comments/${id}`, { method: "DELETE" }),
+  attention: (group?: string) => request<Attention>(`/api/attention?${qs({ group })}`),
+  taskStats: (group?: string) => request<TaskStats>(`/api/analytics/tasks?${qs({ group })}`),
+  exportTasks: (ids?: number[]) => download(`/api/tasks/export?${qs({ ids: ids?.join(",") })}`, "codeassess-tasks.json"),
+  importTasks: (file: TasksFile) =>
+    post<{ created: { id: number; title: string }[]; skipped: string[]; errors: string[] }>("/api/tasks/import", file),
+  setNotify: (notify: boolean) => put<{ notify: boolean }>("/api/me/notify", { notify }),
   createTask: (t: TaskInput) => post<Task>("/api/tasks", t),
   updateTask: (id: number, t: TaskInput) => put<Task>(`/api/tasks/${id}`, t),
   bulkTasks: (body: TaskBulk) =>
@@ -166,17 +249,8 @@ export const api = {
   gradebook: (group?: string) => request<Gradebook>(`/api/gradebook?${qs({ group })}`),
   setGrade: (body: { student_id: number; task_id: number; score: number | null; comment: string }) => put<{ ok: boolean }>("/api/grades", body),
   /** Downloads the gradebook through the authorised API and hands the file to the browser. */
-  exportGradebook: async (format: "xlsx" | "csv", group?: string, taskIds?: number[]) => {
-    const res = await send(`/api/gradebook/export?${qs({ format, group, tasks: taskIds?.join(",") })}`);
-    const cd = res.headers.get("Content-Disposition") ?? "";
-    const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(cd)?.[1] ?? `gradebook.${format}`);
-    const url = URL.createObjectURL(await res.blob());
-    const a = Object.assign(document.createElement("a"), { href: url, download: name });
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  },
+  exportGradebook: (format: "xlsx" | "csv", group?: string, taskIds?: number[]) =>
+    download(`/api/gradebook/export?${qs({ format, group, tasks: taskIds?.join(",") })}`, `gradebook.${format}`),
   similarity: (task_id: number, group?: string, threshold = 85) => request<Similarity>(`/api/similarity?${qs({ task_id, group, threshold })}`),
   hints: (task_id: number, student_id?: number | null) =>
     request<{ hints: Hint[]; max: number; penalty: number }>(`/api/hints?${qs({ task_id, student_id })}`),

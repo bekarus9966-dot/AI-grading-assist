@@ -4,6 +4,7 @@ import { api, type AnalysisQuery, type Health, type Me } from "./api";
 import { pyRunner } from "./pyRunner";
 import { openedFromRecovery, supabase } from "./supabase";
 import Login, { SetPassword } from "./pages/Login";
+import Account from "./components/Account";
 
 /**
  * After a new release the old chunk files are gone from Netlify. A tab opened before the release still asks for them,
@@ -31,10 +32,12 @@ const GradebookPage = lazyPage(() => import("./pages/Gradebook"));
 const ProgressView = lazyPage(() => import("./pages/Progress"));
 const DataSources = lazyPage(() => import("./pages/DataSources"));
 const AnalyticsPage = lazyPage(() => import("./pages/Analytics"));
+const OverviewPage = lazyPage(() => import("./pages/Overview"));
 
-type Page = "practicum" | "progress" | "tasks" | "gradebook" | "data" | "analytics";
+type Page = "overview" | "practicum" | "progress" | "tasks" | "gradebook" | "data" | "analytics";
 type Audience = "all" | "teacher" | "student";
 const PAGES: { id: Page; label: string; short: string; who: Audience }[] = [
+  { id: "overview", label: "Требует внимания", short: "Внимание", who: "teacher" },
   { id: "practicum", label: "Практикум · Python и AI-проверка", short: "Практикум", who: "all" },
   { id: "progress", label: "Мой прогресс", short: "Прогресс", who: "student" },
   { id: "tasks", label: "Задания", short: "Задания", who: "teacher" },
@@ -58,9 +61,10 @@ async function waitForServer(onAttempt: (n: number) => void): Promise<Health> {
   }
 }
 
-const pageFromHash = (): Page => {
+/** null = no page in the address: each role gets its own start page. */
+const pageFromHash = (): Page | null => {
   const h = window.location.hash.replace("#", "") as Page;
-  return PAGES.some((p) => p.id === h) ? h : "practicum";
+  return PAGES.some((p) => p.id === h) ? h : null;
 };
 
 export default function App() {
@@ -89,7 +93,8 @@ export default function App() {
 }
 
 function Shell() {
-  const [page, setPage] = useState<Page>(pageFromHash);
+  const [page, setPage] = useState<Page | null>(pageFromHash);
+  const [account, setAccount] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [meError, setMeError] = useState("");
@@ -123,7 +128,7 @@ function Shell() {
 
   const isTeacher = me?.role === "teacher";
   const visible = PAGES.filter((p) => p.who === "all" || (p.who === "teacher") === isTeacher);
-  const current = visible.some((p) => p.id === page) ? page : "practicum";
+  const current: Page = visible.some((p) => p.id === page) ? page! : isTeacher ? "overview" : "practicum";
 
   const go = (p: Page) => {
     window.location.hash = p;
@@ -164,7 +169,7 @@ function Shell() {
           )}
           {me && me.auth_enabled && (
             <span className="badge user" title={me.email}>
-              <span className="name">{me.name}</span>
+              <button className="link-btn name" onClick={() => setAccount(true)} title="Профиль и пароль">{me.name}</button>
               <span className="long"> · {isTeacher ? "преподаватель" : "студент"}</span>
               <button className="link-btn" onClick={() => supabase?.auth.signOut()}>Выйти</button>
             </span>
@@ -186,6 +191,7 @@ function Shell() {
           </div>
         )}
         <Suspense fallback={<div className="panel muted">Загрузка раздела…</div>}>
+          {me && isTeacher && current === "overview" && <OverviewPage onOpen={go} />}
           {me && current === "practicum" && <Practicum me={me} llmAvailable={!!health?.llm.available} />}
           {me && !isTeacher && current === "progress" && <ProgressView />}
           {me && isTeacher && current === "tasks" && <TasksPage />}
@@ -196,6 +202,7 @@ function Shell() {
           )}
         </Suspense>
       </main>
+      {account && me && <Account me={me} onClose={() => setAccount(false)} onChange={setMe} />}
     </>
   );
 }

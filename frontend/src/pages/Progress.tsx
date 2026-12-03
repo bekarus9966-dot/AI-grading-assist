@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, DIFFICULTY, fmtDate, LEVEL_COLOR, scoreLevel, type Progress } from "../api";
 import Difficulty from "../components/Difficulty";
+import SubmissionViewer from "../components/SubmissionViewer";
 
 const AXIS = { fontSize: 11, fill: "#687385" };
 const REC_ICON: Record<Progress["recommendations"][number]["kind"], string> = {
@@ -12,6 +13,7 @@ const REC_ICON: Record<Progress["recommendations"][number]["kind"], string> = {
 export default function ProgressView({ studentId, embedded = false }: { studentId?: number; embedded?: boolean }) {
   const [p, setP] = useState<Progress | null>(null);
   const [error, setError] = useState("");
+  const [viewing, setViewing] = useState<number | null>(null);
 
   useEffect(() => {
     setP(null);
@@ -100,6 +102,11 @@ export default function ProgressView({ studentId, embedded = false }: { studentI
                     <div>{task.title}</div>
                     <div className="muted small"><Difficulty level={task.difficulty} /> {task.topic}</div>
                     {grade.comment && <div className="small teacher-note">Преподаватель: {grade.comment}</div>}
+                    {grade.submission_id && (
+                      <button className="link small" onClick={() => setViewing(grade.submission_id)}>
+                        Последнее решение и комментарии
+                      </button>
+                    )}
                   </td>
                   <td className="small">
                     {task.deadline ? fmtDate(task.deadline) : <span className="muted">—</span>}
@@ -148,6 +155,9 @@ export default function ProgressView({ studentId, embedded = false }: { studentI
           )}
         </div>
       </div>
+      {viewing !== null && (
+        <SubmissionViewer submissionId={viewing} isTeacher={studentId !== undefined} onClose={() => setViewing(null)} />
+      )}
     </div>
   );
 }

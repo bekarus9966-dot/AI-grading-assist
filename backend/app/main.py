@@ -1,20 +1,22 @@
 """AI-CodeAssess API."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import adaptive, analytics, grading, insights, llm, oulad, reviewer, uploads
+from . import adaptive, analytics, grading, insights, llm, notify, oulad, reviewer, uploads
 from .auth import AUTH_ENABLED, CurrentUser, current_user, require_teacher
 from .routes import router as course_router, student_group, task_for
 from .db import IS_PG, init_db, row_to_dict, session
@@ -61,8 +63,22 @@ def health():
 def me(user: CurrentUser = Depends(current_user)):
     with session() as db:
         group = student_group(db, user.student_id)
+        st = db.one("SELECT notify FROM students WHERE id = :id", id=user.student_id) if user.student_id else None
     return {"id": user.id, "email": user.email, "name": user.name, "role": user.role,
-            "student_id": user.student_id, "group_name": group, "auth_enabled": AUTH_ENABLED}
+            "student_id": user.student_id, "group_name": group, "auth_enabled": AUTH_ENABLED,
+            "notify": bool(st["notify"]) if st else None, "email_enabled": notify.enabled()}
+
+
+class NotifyIn(BaseModel):
+    notify: bool
+
+
+@app.put("/api/me/notify")
+def set_notify(body: NotifyIn, user: CurrentUser = Depends(current_user)):
+    sid = _own_student_id(user)
+    with session() as db:
+        db.run("UPDATE students SET notify = :n WHERE id = :id", {"n": 1 if body.notify else 0, "id": sid})
+    return {"notify": body.notify}
 
 
 # ------------------------------------------------------------------ tasks & students
@@ -134,8 +150,72 @@ def _own_student_id(user: CurrentUser) -> int:
     return user.student_id
 
 
+# A review left "pending" longer than this is treated as finished with its preliminary (heuristic) result.
+PENDING_TIMEOUT_S = 180
+
+
+def _code_hash(task: dict, code: str, tests: list[dict]) -> str:
+    """Same task, same code (trailing spaces aside), same test outcome and rubric → the same AI review applies."""
+    norm = "\n".join(line.rstrip() for line in code.strip().splitlines())
+    sig = {"task": task["id"], "code": norm, "passed": [bool(t.get("passed")) for t in tests], "rubric": task.get("rubric") or {}}
+    return hashlib.sha256(json.dumps(sig, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def _save_review(db, sub_id: int, r: dict) -> None:
+    db.run(
+        "INSERT INTO reviews(submission_id, mode, score, correctness, quality, style, edge_cases, summary, issues_json, "
+        "error_tags_json, model, fallback_reason, weights_json, criteria_json) "
+        "VALUES (:sub, :mode, :score, :cor, :q, :st, :e, :sum, :iss, :tags, :model, :why, :w, :crit)",
+        {"sub": sub_id, "mode": r["mode"], "score": r["score"], "cor": r["correctness"], "q": r["quality"],
+         "st": r["style"], "e": r["edge_cases"], "sum": r["summary"],
+         "iss": json.dumps(r["issues"], ensure_ascii=False), "tags": json.dumps(r["error_tags"]),
+         "model": r.get("model"), "why": r.get("fallback_reason"), "w": json.dumps(r.get("weights") or {}),
+         "crit": json.dumps(r.get("criteria") or [], ensure_ascii=False)})
+
+
+def public_review(r: dict | None, user: CurrentUser) -> dict | None:
+    """Review for the client: issue labels, a friendly fallback kind; the raw LLM error only for teachers."""
+    if r is None:
+        return None
+    out = {k: v for k, v in r.items() if k not in ("id", "submission_id", "created_at")}
+    out["issues"] = [{**i, "label": label(i.get("tag", ""))} for i in r.get("issues", [])]
+    out["fallback_kind"] = r.get("fallback_kind") or reviewer.fallback_kind(r.get("fallback_reason"))
+    if not user.is_teacher:
+        out.pop("fallback_reason", None)
+    return out
+
+
+def _review_state(sub: dict) -> str:
+    if sub.get("review_state") != "pending":
+        return "done"
+    started = grading.parse_utc(sub.get("review_requested_at") or sub.get("created_at"))
+    if started and (datetime.now(timezone.utc) - started).total_seconds() > PENDING_TIMEOUT_S:
+        return "done"
+    return "pending"
+
+
+def _finish_review(sub_id: int, task: dict, code: str, tests: list[dict], stdout: str, stderr: str) -> None:
+    """Background: the AI review replaces the preliminary one (reviews are append-only; the latest counts)."""
+    try:
+        result = reviewer.llm_review(task, code, tests, stdout, stderr)
+    except Exception as exc:
+        logging.getLogger("codeassess.reviewer").warning("LLM review failed, keeping heuristics: %s", exc)
+        result = reviewer.heuristic_review(task, code, tests, stderr)
+        result["fallback_reason"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        with session() as db:
+            _save_review(db, sub_id, result)
+            db.run("UPDATE submissions SET review_state = 'done' WHERE id = :id", {"id": sub_id})
+    except Exception:
+        logging.getLogger("codeassess.reviewer").exception("Saving the review of submission %s failed", sub_id)
+
+
 @app.post("/api/submissions")
-def create_submission(body: SubmissionIn, user: CurrentUser = Depends(current_user)):
+def create_submission(body: SubmissionIn, background: BackgroundTasks, user: CurrentUser = Depends(current_user)):
+    """Saves the attempt with an instant preliminary review; the AI review, if any, finishes in the background.
+
+    The client polls GET /api/submissions/{id}/review while review_state is "pending".
+    """
     student_id = body.student_id if user.is_teacher else _own_student_id(user)
     if student_id is None:
         raise HTTPException(400, "Не выбран студент")
@@ -147,31 +227,76 @@ def create_submission(body: SubmissionIn, user: CurrentUser = Depends(current_us
     if not user.is_teacher and task.get("max_attempts") and used >= task["max_attempts"]:
         raise HTTPException(409, f"Попытки по заданию закончились ({used} из {task['max_attempts']})")
     tests = [t.model_dump() for t in body.test_results]
-    result = reviewer.review(task, body.code, tests, body.stdout, body.stderr, prefer_llm=body.use_llm)
     passed = sum(1 for t in tests if t["passed"])
+    want_llm = body.use_llm and llm.available()
+    code_hash = _code_hash(task, body.code, tests)
+
+    cached = None
+    if want_llm:
+        with session() as db:
+            row = db.one("SELECT r.* FROM reviews r JOIN submissions s ON s.id = r.submission_id "
+                         "WHERE s.code_hash = :h AND s.task_id = :t AND r.mode = 'llm' ORDER BY r.id DESC LIMIT 1",
+                         h=code_hash, t=body.task_id)
+        if row:
+            cached = row_to_dict(row)
+    result = cached or reviewer.heuristic_review(task, body.code, tests, body.stderr)
+    state = "pending" if want_llm and not cached else "done"
     with session() as db:
         sub_id = db.insert(
-            "INSERT INTO submissions(task_id, student_id, code, stdout, stderr, tests_passed, tests_total, test_results_json) "
-            "VALUES (:t, :s, :code, :out, :err, :p, :n, :tr)",
+            "INSERT INTO submissions(task_id, student_id, code, stdout, stderr, tests_passed, tests_total, test_results_json, "
+            "review_state, code_hash) VALUES (:t, :s, :code, :out, :err, :p, :n, :tr, :state, :h)",
             t=body.task_id, s=student_id, code=body.code, out=body.stdout[:20000], err=body.stderr[:20000],
-            p=passed, n=len(tests), tr=json.dumps(tests, ensure_ascii=False, default=str),
+            p=passed, n=len(tests), tr=json.dumps(tests, ensure_ascii=False, default=str), state=state, h=code_hash,
         )
-        db.run(
-            "INSERT INTO reviews(submission_id, mode, score, correctness, quality, style, edge_cases, summary, issues_json, error_tags_json) "
-            "VALUES (:sub, :mode, :score, :cor, :q, :st, :e, :sum, :iss, :tags)",
-            {"sub": sub_id, "mode": result["mode"], "score": result["score"], "cor": result["correctness"],
-             "q": result["quality"], "st": result["style"], "e": result["edge_cases"], "sum": result["summary"],
-             "iss": json.dumps(result["issues"], ensure_ascii=False), "tags": json.dumps(result["error_tags"])},
-        )
-    result["issues"] = [{**i, "label": label(i.get("tag", ""))} for i in result["issues"]]
-    return {"submission_id": sub_id, "tests_passed": passed, "tests_total": len(tests), "review": result,
+        _save_review(db, sub_id, result)
+    if state == "pending":
+        background.add_task(_finish_review, sub_id, task, body.code, tests, body.stdout, body.stderr)
+    return {"submission_id": sub_id, "tests_passed": passed, "tests_total": len(tests),
+            "review": public_review(result, user), "review_state": state, "cached": cached is not None,
             "attempts_used": used + 1, "late": grading.is_past(task.get("deadline"))}
+
+
+def _own_submission(db, sub_id: int, user: CurrentUser) -> dict:
+    sub = db.one("SELECT * FROM submissions WHERE id = :id", id=sub_id)
+    if sub is None or (not user.is_teacher and sub["student_id"] != user.student_id):
+        raise HTTPException(404, "Попытка не найдена")
+    return sub
+
+
+@app.get("/api/submissions/{sub_id}/review")
+def submission_review(sub_id: int, user: CurrentUser = Depends(current_user)):
+    """Polled by the client while the AI review runs."""
+    with session() as db:
+        sub = _own_submission(db, sub_id, user)
+        rev = db.one("SELECT * FROM reviews WHERE submission_id = :id ORDER BY id DESC LIMIT 1", id=sub_id)
+    return {"review_state": _review_state(sub), "review": public_review(row_to_dict(rev) if rev else None, user)}
+
+
+@app.post("/api/submissions/{sub_id}/retry-review")
+def retry_review(sub_id: int, background: BackgroundTasks, user: CurrentUser = Depends(current_user)):
+    """Ask the AI again when the review fell back to heuristics. Does not use up an attempt."""
+    if not llm.available():
+        raise HTTPException(409, "ИИ сейчас не настроен на сервере")
+    with session() as db:
+        sub = _own_submission(db, sub_id, user)
+        if _review_state(sub) == "pending":
+            return {"review_state": "pending"}
+        rev = db.one("SELECT mode FROM reviews WHERE submission_id = :id ORDER BY id DESC LIMIT 1", id=sub_id)
+        if rev and rev["mode"] == "llm":
+            raise HTTPException(409, "Это решение уже проверено ИИ")
+        task = task_for(db, sub["task_id"], user)
+        db.run("UPDATE submissions SET review_state = 'pending', review_requested_at = CURRENT_TIMESTAMP WHERE id = :id",
+               {"id": sub_id})
+    tests = json.loads(sub["test_results_json"])
+    background.add_task(_finish_review, sub_id, task, sub["code"], tests, sub["stdout"], sub["stderr"])
+    return {"review_state": "pending"}
 
 
 SUBMISSIONS_SQL = """
 SELECT s.id, s.task_id, t.title AS task_title, t.topic, s.student_id, st.name AS student_name, st.group_name,
-       s.tests_passed, s.tests_total, s.created_at, r.mode, r.score, r.correctness, r.quality, r.style,
-       r.edge_cases, r.summary, r.error_tags_json
+       s.tests_passed, s.tests_total, s.created_at, s.review_state, r.mode, r.model, r.score, r.correctness, r.quality,
+       r.style, r.edge_cases, r.summary, r.error_tags_json,
+       (SELECT COUNT(*) FROM comments c WHERE c.submission_id = s.id) AS comments
 FROM submissions s
 JOIN tasks t ON t.id = s.task_id
 JOIN students st ON st.id = s.student_id
@@ -198,12 +323,24 @@ def list_submissions(task_id: int | None = None, student_id: int | None = None, 
 
 @app.get("/api/submissions/{sub_id}")
 def get_submission(sub_id: int, user: CurrentUser = Depends(current_user)):
+    """One attempt with its code and review, the previous attempt (for the diff) and the task basics."""
     with session() as db:
-        sub = db.one("SELECT * FROM submissions WHERE id = :id", id=sub_id)
-        if sub is None or (not user.is_teacher and sub["student_id"] != user.student_id):
-            raise HTTPException(404, "Попытка не найдена")
-        rev = db.one("SELECT * FROM reviews WHERE submission_id = :id ORDER BY id DESC", id=sub_id)
-    return {"submission": row_to_dict(sub), "review": row_to_dict(rev) if rev else None}
+        sub = _own_submission(db, sub_id, user)
+        rev = db.one("SELECT * FROM reviews WHERE submission_id = :id ORDER BY id DESC LIMIT 1", id=sub_id)
+        prev = db.one(
+            "SELECT s.id, s.code, s.created_at, s.tests_passed, s.tests_total, "
+            "(SELECT r.score FROM reviews r WHERE r.submission_id = s.id ORDER BY r.id DESC LIMIT 1) AS score "
+            "FROM submissions s WHERE s.student_id = :st AND s.task_id = :t AND s.id < :id ORDER BY s.id DESC LIMIT 1",
+            st=sub["student_id"], t=sub["task_id"], id=sub_id)
+        task = db.one("SELECT id, title, function_name FROM tasks WHERE id = :id", id=sub["task_id"])
+        student = db.one("SELECT id, name, group_name FROM students WHERE id = :id", id=sub["student_id"])
+        number = db.scalar("SELECT COUNT(*) FROM submissions WHERE student_id = :st AND task_id = :t AND id <= :id",
+                           st=sub["student_id"], t=sub["task_id"], id=sub_id)
+    s = row_to_dict(sub)
+    s.pop("code_hash", None)
+    s["review_state"] = _review_state(sub)
+    return {"submission": s, "review": public_review(row_to_dict(rev) if rev else None, user),
+            "previous": row_to_dict(prev) if prev else None, "task": task, "student": student, "number": number}
 
 
 # ------------------------------------------------------------------ data sources (teacher only)

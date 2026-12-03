@@ -1,0 +1,26 @@
+# Emails students 24 hours before a deadline they have not submitted for. The API sends each reminder once.
+# Needs the repository secret CRON_SECRET (same value as CRON_SECRET on Render) and SMTP_* set on Render;
+# without the secret the job does nothing.
+name: Deadline reminders
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask the API to send due reminders
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          API_URL: ${{ vars.API_URL || 'https://codeassess-api-us.onrender.com' }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then echo "CRON_SECRET is not set: skipping"; exit 0; fi
+          for i in 1 2 3; do
+            if curl -fsS --max-time 90 -X POST -H "X-Cron-Secret: $CRON_SECRET" "$API_URL/api/cron/reminders"; then echo; exit 0; fi
+            echo "attempt $i failed, retrying"; sleep 20
+          done
+          exit 1

@@ -6,8 +6,8 @@ import json
 import logging
 import re
 
-from . import llm
-from .tags import TAG_LABELS, WEIGHTS
+from . import llm, rubric
+from .tags import TAG_LABELS
 
 log = logging.getLogger("codeassess.reviewer")
 
@@ -27,8 +27,29 @@ def _clamp(x: float) -> float:
     return round(max(0.0, min(100.0, x)), 1)
 
 
-def _final(scores: dict) -> float:
-    return _clamp(sum(scores[k] * w for k, w in WEIGHTS.items()))
+def _rubric(task: dict) -> dict:
+    return rubric.normalize(task.get("rubric"))
+
+
+def _final(task: dict, scores: dict, criteria: list[dict] | None = None) -> tuple[float, dict]:
+    """Final score by the task's rubric and the weights applied (percent)."""
+    return rubric.final_score(scores, {c["name"]: c["score"] for c in criteria or []}, _rubric(task))
+
+
+def fallback_kind(reason: str | None) -> str | None:
+    """What went wrong with the AI review, for a message a student understands (the raw reason is for teachers)."""
+    if not reason:
+        return None
+    r = reason.lower()
+    if "location is not supported" in r or "failed_precondition" in r:
+        return "region"
+    if "429" in r or "quota" in r or "resource_exhausted" in r or "rate" in r:
+        return "quota"
+    if "503" in r or "overloaded" in r or "unavailable" in r or "500" in r:
+        return "busy"
+    if "timeout" in r or "504" in r or "deadline" in r:
+        return "timeout"
+    return "other"
 
 
 def heuristic_review(task: dict, code: str, test_results: list[dict], stderr: str = "") -> dict:
@@ -45,8 +66,9 @@ def heuristic_review(task: dict, code: str, test_results: list[dict], stderr: st
     except SyntaxError as exc:
         add("syntax_error", f"Синтаксическая ошибка: {exc.msg}", "error", exc.lineno)
         zero = {"correctness": 0.0, "edge_cases": 0.0, "quality": 0.0, "style": 0.0}
-        return {"mode": "heuristic", "score": 0.0, **zero, "issues": issues, "error_tags": tags,
-                "summary": f"Код не компилируется (строка {exc.lineno}): {exc.msg}. Исправьте синтаксис и запустите снова."}
+        _, weights = _final(task, zero)
+        return {"mode": "heuristic", "score": 0.0, **zero, "issues": issues, "error_tags": tags, "weights": weights,
+                "criteria": [], "summary": f"Код не компилируется (строка {exc.lineno}): {exc.msg}. Исправьте синтаксис и запустите снова."}
 
     total = len(test_results)
     passed = sum(1 for r in test_results if r.get("passed"))
@@ -125,14 +147,15 @@ def heuristic_review(task: dict, code: str, test_results: list[dict], stderr: st
         style -= min(20, 5 * len(long_lines))
 
     scores = {"correctness": _clamp(correctness), "edge_cases": _clamp(edge_cases), "quality": _clamp(quality), "style": _clamp(style)}
-    score = _final(scores)
+    score, weights = _final(task, scores)
     if total and passed == total and not [i for i in issues if i["severity"] != "info"]:
         summary = f"Все {total} тестов пройдены, существенных замечаний нет. Итоговый балл {score}."
     else:
         main = [TAG_LABELS.get(t, t) for t in tags[:3]]
         summary = (f"Пройдено тестов: {passed}/{total}. Итоговый балл {score}. "
                    + (f"Основные проблемы: {', '.join(main)}." if main else ""))
-    return {"mode": "heuristic", "score": score, **scores, "issues": issues, "error_tags": tags, "summary": summary}
+    return {"mode": "heuristic", "score": score, **scores, "issues": issues, "error_tags": tags, "summary": summary,
+            "weights": weights, "criteria": []}
 
 
 # --------------------------------------------------------------------------- LLM
@@ -173,24 +196,55 @@ SYSTEM = (
 )
 
 
+def _schema_and_prompt(r: dict) -> tuple[dict, str]:
+    """Review schema and the rubric part of the prompt; extra criteria add a scored list to the answer."""
+    if not r["criteria"]:
+        return REVIEW_SCHEMA, ""
+    schema = json.loads(json.dumps(REVIEW_SCHEMA))
+    names = [c["name"] for c in r["criteria"]]
+    schema["properties"]["criteria"] = {
+        "type": "array",
+        "description": "оценка по каждому дополнительному критерию преподавателя",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "enum": names},
+                "score": {"type": "integer", "description": "0-100"},
+                "comment": {"type": "string", "description": "одно предложение: выполнен ли критерий и почему"},
+            },
+            "required": ["name", "score", "comment"],
+            "additionalProperties": False,
+        },
+    }
+    schema["required"] = [*schema["required"], "criteria"]
+    lines = "\n".join(f"- {c['name']}" + (f": {c['description']}" if c["description"] else "") for c in r["criteria"])
+    return schema, f"## Дополнительные критерии преподавателя (оцени каждый 0–100 в поле criteria)\n{lines}\n\n"
+
+
 def llm_review(task: dict, code: str, test_results: list[dict], stdout: str, stderr: str) -> dict:
+    r = _rubric(task)
+    schema, extra = _schema_and_prompt(r)
     numbered = "\n".join(f"{i:>3}| {ln}" for i, ln in enumerate(code.splitlines(), 1))
     user = (
-        f"## Задание: {task['title']} (тема: {task['topic']})\n{task['description']}\n\n"
+        f"## Задание: {task['title']} (тема: {task['topic']})\n{task['description']}\n\n{extra}"
         f"## Код студента\n```python\n{numbered}\n```\n\n"
         f"## Результаты автотестов\n```json\n{json.dumps(test_results, ensure_ascii=False)[:6000]}\n```\n\n"
         f"## stdout\n{stdout[:2000]}\n## stderr\n{stderr[:2000]}"
     )
-    data, model = llm.complete_json(SYSTEM, user, REVIEW_SCHEMA, effort="low")
+    data, model = llm.complete_json(SYSTEM, user, schema, effort="low")
 
     # Correctness is anchored to the actual test run so the grade stays reproducible.
     total = len(test_results)
     if total:
         data["correctness"] = round(100.0 * sum(1 for r in test_results if r.get("passed")) / total, 1)
-    scores = {k: _clamp(float(data[k])) for k in WEIGHTS}
+    scores = {k: _clamp(float(data[k])) for k in rubric.STANDARD}
+    wanted = {c["name"] for c in r["criteria"]}
+    criteria = list({c["name"]: {"name": c["name"], "score": _clamp(float(c["score"])), "comment": str(c.get("comment", ""))}
+                     for c in data.get("criteria", []) or [] if c.get("name") in wanted}.values())
     issues = [{**i, "line": i.get("line") or None} for i in data.get("issues", [])]
     tags = list(dict.fromkeys(i["tag"] for i in issues if i.get("tag")))
-    return {"mode": "llm", "model": model, "score": _final(scores), **scores,
+    score, weights = _final(task, scores, criteria)
+    return {"mode": "llm", "model": model, "score": score, **scores, "weights": weights, "criteria": criteria,
             "issues": issues, "error_tags": tags, "summary": data["summary"]}
 
 
@@ -202,5 +256,6 @@ def review(task: dict, code: str, test_results: list[dict], stdout: str = "", st
             log.warning("LLM review failed, using heuristics: %s", exc)
             result = heuristic_review(task, code, test_results, stderr)
             result["fallback_reason"] = f"{type(exc).__name__}: {exc}"[:300]
+            result["fallback_kind"] = fallback_kind(result["fallback_reason"])
             return result
     return heuristic_review(task, code, test_results, stderr)

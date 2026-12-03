@@ -26,3 +26,7 @@ services:
         sync: false
       - key: LLM_PROVIDER
         value: auto
+      - key: APP_URL               # link in notification emails
+        value: https://bekarus9966-dot.github.io/AI-grading-assist/
+      # Email notifications (optional): add SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM and CRON_SECRET
+      # in the Render dashboard → Environment. See DEPLOY.md, «Уведомления на почту».

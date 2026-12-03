@@ -6,7 +6,12 @@ import Difficulty from "../components/Difficulty";
 import { applyFilter, TaskFilterBar, useStoredFilter } from "../components/TaskFilters";
 import { api, DIFFICULTY, fmt, fmtDate, toDate, type Hint, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
 import { isLowMemoryDevice, pyRunner, type RunResult } from "../pyRunner";
-import ReviewCard from "../components/ReviewCard";
+import ReviewCard, { type ReviewPhase } from "../components/ReviewCard";
+import SubmissionViewer from "../components/SubmissionViewer";
+
+const POLL_MS = 2000;
+const POLL_LIMIT_MS = 120_000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const codeKey = (taskId: number, studentId: number) => `codeassess:code:${taskId}:${studentId}`;
 
@@ -23,8 +28,16 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
   const [studentId, setStudentId] = useState<number | null>(null);
   const [code, setCode] = useState("");
   const [run, setRun] = useState<RunResult | null>(null);
-  const [busy, setBusy] = useState<"" | "run" | "tests" | "review">("");
+  const [busy, setBusy] = useState<"" | "run" | "tests">("");
+  const [phase, setPhase] = useState<ReviewPhase>("");
+  const [slow, setSlow] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
+  const [reviewSub, setReviewSub] = useState<number | null>(null);
+  const [cached, setCached] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [viewing, setViewing] = useState<number | null>(null);
+  /** The submission whose AI review is being awaited; cleared when the task or student changes. */
+  const polling = useRef<number | null>(null);
   const [useLlm, setUseLlm] = useState(true);
   const [history, setHistory] = useState<SubmissionRow[]>([]);
   const [error, setError] = useState("");
@@ -57,22 +70,44 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
     return [...shown.filter((t) => t.recommended), ...shown.filter((t) => !t.recommended)];
   }, [tasks, filter]);
 
+  // Reset the workspace only when the task or the student actually changes. The task list is refetched after a
+  // submission (level and suggestions may change), which replaces the task object but must not wipe the review.
+  const taskRef = useRef(task);
+  taskRef.current = task;
+  const openTaskId = task?.id ?? null;
   useEffect(() => {
+    const task = taskRef.current;
     if (!task || !studentId) return;
     let cancelled = false;
     const local = localStorage.getItem(codeKey(task.id, studentId));
     setCode(local ?? task.starter_code);
     setRun(null);
     setReview(null);
+    setReviewSub(null);
+    setCached(false);
+    setPhase("");
+    polling.current = null;
     setSaved("");
     // The server copy follows the student across devices; it wins over this browser's copy.
     api.draft(task.id, studentId)
       .then((d) => { if (!cancelled && d.code !== null) setCode(d.code); })
       .catch(() => {});
-    api.submissions({ task_id: task.id, student_id: studentId }).then(setHistory).catch(() => setHistory([]));
+    api.submissions({ task_id: task.id, student_id: studentId }).then((h) => {
+      if (cancelled) return;
+      setHistory(h);
+      // Show the latest attempt's review (and keep waiting if the AI is still on it, e.g. after a page reload).
+      if (h[0]) {
+        api.reviewStatus(h[0].id).then((s) => {
+          if (cancelled || !s.review) return;
+          setReview(s.review);
+          setReviewSub(h[0].id);
+          if (s.review_state === "pending") waitForReview(h[0].id);
+        }).catch(() => {});
+      }
+    }).catch(() => setHistory([]));
     api.hints(task.id, studentId).then((h) => setHints({ list: h.hints, max: h.max, penalty: h.penalty })).catch(() => {});
     return () => { cancelled = true; };
-  }, [task, studentId]);
+  }, [openTaskId, studentId]);
 
   const onChange = (v: string) => {
     setCode(v);
@@ -120,23 +155,73 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
     [code, task],
   );
 
+  const refreshAfterReview = (taskId: number, sid: number) => {
+    api.submissions({ task_id: taskId, student_id: sid }).then(setHistory).catch(() => {});
+    if (!isTeacher) api.tasks().then(setTasks).catch(() => {}); // the level and suggestions may have changed
+  };
+
+  /** Polls until the background AI review is saved; stops if the student opens another task. */
+  async function waitForReview(subId: number) {
+    polling.current = subId;
+    setPhase("pending");
+    const started = Date.now();
+    while (polling.current === subId && Date.now() - started < POLL_LIMIT_MS) {
+      await sleep(POLL_MS);
+      if (polling.current !== subId) return;
+      try {
+        const s = await api.reviewStatus(subId);
+        if (polling.current !== subId) return;
+        if (s.review) setReview(s.review);
+        if (s.review_state === "done") break;
+      } catch { /* a network blip: keep waiting */ }
+    }
+    if (polling.current !== subId) return;
+    polling.current = null;
+    setPhase("");
+    if (task && studentId) refreshAfterReview(task.id, studentId);
+  }
+
   const checkWithAi = async () => {
     if (!task || !studentId) return;
+    setError("");
+    setPhase("tests");
     const r = await execute(true);
-    if (!r) return;
-    setBusy("review");
+    if (!r) return setPhase("");
+    setPhase("saving");
+    setSlow(false);
+    const slowTimer = window.setTimeout(() => setSlow(true), 4000);
     try {
       const res = await api.submit({
         task_id: task.id, student_id: studentId, code, stdout: r.stdout,
         stderr: [r.stderr, r.error].filter(Boolean).join("\n"), test_results: r.tests, use_llm: useLlm,
       });
       setReview(res.review);
-      setHistory(await api.submissions({ task_id: task.id, student_id: studentId }));
-      if (!isTeacher) api.tasks().then(setTasks).catch(() => {}); // the level and suggestions may have changed
+      setReviewSub(res.submission_id);
+      setCached(res.cached);
+      refreshAfterReview(task.id, studentId);
+      if (res.review_state === "pending") waitForReview(res.submission_id);
+      else setPhase("");
     } catch (e) {
       setError(`Ошибка проверки: ${(e as Error).message}`);
+      setPhase("");
     } finally {
-      setBusy("");
+      window.clearTimeout(slowTimer);
+      setSlow(false);
+    }
+  };
+
+  const retryReview = async () => {
+    if (!reviewSub) return;
+    setRetrying(true);
+    setError("");
+    try {
+      await api.retryReview(reviewSub);
+      setCached(false);
+      waitForReview(reviewSub);
+    } catch (e) {
+      setError(`Не удалось запросить разбор: ${(e as Error).message}`);
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -154,6 +239,7 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
   );
 
   const passed = run?.tests.filter((t) => t.passed).length ?? 0;
+  const checking = phase === "tests" || phase === "saving";
   const attemptsLeft = task?.max_attempts ? Math.max(0, task.max_attempts - history.length) : null;
   const outOfAttempts = !isTeacher && attemptsLeft === 0;
   const overdue = !!task?.deadline && toDate(task.deadline) < new Date();
@@ -238,15 +324,15 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
             <CodeMirror value={code} height="340px" extensions={[python(), runKeys]} onChange={onChange} basicSetup={{ tabSize: 4 }} />
           </div>
           <div className="row" style={{ marginTop: 12 }}>
-            <button className="btn" disabled={!!busy} onClick={() => execute(false)}>{busy === "run" ? "Выполняется…" : "▶ Запустить"}</button>
-            <button className="btn" disabled={!!busy} onClick={() => execute(true)}>{busy === "tests" ? "Тесты…" : "Прогнать тесты"}</button>
-            <button className="btn primary" disabled={!!busy || !studentId || outOfAttempts} onClick={checkWithAi}
-              title={outOfAttempts ? "Попытки по заданию закончились" : ""}>
-              {busy === "review" ? "ИИ проверяет…" : outOfAttempts ? "Попытки закончились" : "Проверить ИИ и сохранить"}
+            <button className="btn" disabled={!!busy || checking} onClick={() => execute(false)}>{busy === "run" ? "Выполняется…" : "▶ Запустить"}</button>
+            <button className="btn" disabled={!!busy || checking} onClick={() => execute(true)}>{busy === "tests" && !checking ? "Тесты…" : "Прогнать тесты"}</button>
+            <button className="btn primary" disabled={!!busy || checking || phase === "pending" || !studentId || outOfAttempts} onClick={checkWithAi}
+              title={outOfAttempts ? "Попытки по заданию закончились" : phase === "pending" ? "Дождитесь разбора ИИ предыдущей попытки" : ""}>
+              {checking ? "Проверка…" : phase === "pending" ? "ИИ разбирает…" : outOfAttempts ? "Попытки закончились" : "Проверить и сохранить"}
             </button>
-            <label className="row small muted" title={llmAvailable ? "" : "Ключ Claude API не настроен — будет использована эвристическая проверка"}>
+            <label className="row small muted" title={llmAvailable ? "" : "ИИ не настроен на сервере — будет автоматическая проверка"}>
               <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} disabled={!llmAvailable} />
-              LLM-ревью {llmAvailable ? "" : "(недоступно)"}
+              Разбор ИИ {llmAvailable ? "" : "(недоступен)"}
             </label>
             <span className="spacer" />
             <button className="btn ghost small" onClick={() => task && onChange(task.starter_code)}>Сбросить код</button>
@@ -272,7 +358,9 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
       </section>
 
       <aside>
-        <ReviewCard review={review} busy={busy === "review"} />
+        <ReviewCard review={review} phase={phase} slow={slow} isTeacher={isTeacher} cached={cached}
+          testsLine={run ? `${passed}/${run.tests.length} пройдено` : undefined}
+          onRetry={reviewSub && llmAvailable ? retryReview : undefined} retrying={retrying} />
         <div className="panel">
           <div className="panel-head" style={{ marginBottom: 8 }}>
             <h3>Подсказки</h3>
@@ -287,21 +375,37 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
           </button>
         </div>
         <div className="panel">
-          <h3 style={{ marginBottom: 8 }}>История попыток</h3>
-          {history.length === 0 && <div className="muted small">Попыток пока нет.</div>}
-          <table>
+          <h3 style={{ marginBottom: 4 }}>История попыток</h3>
+          {history.length === 0 ? <div className="muted small">Попыток пока нет.</div>
+            : <div className="muted small" style={{ marginBottom: 6 }}>Нажмите на попытку: код, изменения и комментарии преподавателя.</div>}
+          <table className="history">
             <tbody>
-              {history.slice(0, 10).map((h) => (
-                <tr key={h.id}>
-                  <td className="small muted">{h.created_at.slice(5, 16)}</td>
-                  <td className="small">{h.tests_passed}/{h.tests_total} тестов</td>
-                  <td className="small"><span className="chip gray">{h.mode}</span></td>
-                  <td className="num"><b>{h.score.toFixed(0)}</b></td>
-                </tr>
-              ))}
+              {history.slice(0, 10).map((h, i) => {
+                const prev = history[i + 1];
+                const delta = prev ? h.score - prev.score : null;
+                return (
+                  <tr key={h.id} className="clickable" tabIndex={0} onClick={() => setViewing(h.id)}
+                    onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && setViewing(h.id)}>
+                    <td className="small muted">{fmtDate(h.created_at)}</td>
+                    <td className="small">{h.tests_passed}/{h.tests_total}</td>
+                    <td className="small">
+                      <span className="chip gray">{h.review_state === "pending" ? "ИИ…" : h.mode === "llm" ? "ИИ" : "авто"}</span>
+                      {h.comments > 0 && <span className="chip" style={{ marginLeft: 4 }} title="Комментарии">💬 {h.comments}</span>}
+                    </td>
+                    <td className="num">
+                      <b>{h.score.toFixed(0)}</b>
+                      {delta !== null && delta !== 0 && <div className={`small ${delta > 0 ? "pass" : "fail"}`}>{delta > 0 ? "+" : ""}{delta.toFixed(0)}</div>}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+        {viewing !== null && (
+          <SubmissionViewer submissionId={viewing} isTeacher={isTeacher} onClose={() => setViewing(null)}
+            onChanged={() => task && studentId && api.submissions({ task_id: task.id, student_id: studentId }).then(setHistory).catch(() => {})} />
+        )}
       </aside>
     </div>
   );

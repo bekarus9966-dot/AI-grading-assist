@@ -105,6 +105,20 @@ Auto-Deploy **On Commit**): после push в `main` Render пересобир�
 custom SMTP** (подойдёт бесплатный Brevo, Resend или Gmail с паролем приложения), затем поднимите лимит в
 **Authentication → Rate Limits**. Текст письма меняется в **Authentication → Emails → Templates → Reset password**.
 
+## Уведомления на почту (оценки, комментарии, дедлайны)
+
+Сайт сам пишет студентам: о новой оценке преподавателя, о комментарии к решению и за 24 часа до дедлайна, если
+решение ещё не сдано. Студент может отключить письма в профиле (клик по своему имени вверху). Пока SMTP не
+настроен, всё работает без писем.
+
+1. Возьмите SMTP-доступ (тот же, что для Supabase, подойдёт: Brevo, Resend, Gmail с паролем приложения).
+2. **Render → codeassess-api-us → Environment** — добавьте:
+   `SMTP_HOST`, `SMTP_PORT` (587, или 465 для SSL), `SMTP_USER`, `SMTP_PASSWORD`,
+   `SMTP_FROM` (например `AI-CodeAssess <noreply@ваш-домен>`) и `CRON_SECRET` — любая длинная случайная строка.
+3. **GitHub → репозиторий → Settings → Secrets and variables → Actions → New repository secret**:
+   `CRON_SECRET` с тем же значением. Workflow «Deadline reminders» раз в час просит API разослать напоминания;
+   каждое напоминание уходит один раз. Без секрета workflow просто пропускается.
+
 ## OULAD на хостинге
 
 Без файлов используется встроенный демо-срез. Полный `studentVle.csv` (~450 МБ) в бесплатные лимиты не

@@ -134,13 +134,31 @@ CREATE TABLE IF NOT EXISTS app_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comments (
+    id {PK},
+    submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+    line INTEGER,
+    author_role TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS notifications (
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (student_id, kind, ref)
+);
 CREATE INDEX IF NOT EXISTS ix_sub_task ON submissions(task_id, student_id);
 CREATE INDEX IF NOT EXISTS ix_hint ON hints(student_id, task_id);
 CREATE INDEX IF NOT EXISTS ix_rev_sub ON reviews(submission_id);
-CREATE INDEX IF NOT EXISTS ix_sr_ds ON score_records(dataset_id)
+CREATE INDEX IF NOT EXISTS ix_sr_ds ON score_records(dataset_id);
+CREATE INDEX IF NOT EXISTS ix_comment_sub ON comments(submission_id)
 """
 
-TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records", "grades", "hints", "drafts", "app_meta")
+TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records", "grades", "hints", "drafts", "app_meta",
+          "comments", "notifications")
 
 # Columns added after the first release: (table, column, DDL type). Added on startup if missing.
 MIGRATIONS = [
@@ -150,6 +168,15 @@ MIGRATIONS = [
     ("tasks", "published", "INTEGER NOT NULL DEFAULT 1"),
     ("tasks", "difficulty", "INTEGER NOT NULL DEFAULT 1"),   # 1 базовый, 2 средний, 3 продвинутый
     ("students", "email", "TEXT"),                          # from the import list; links the account on first sign-in
+    ("students", "notify", "INTEGER NOT NULL DEFAULT 1"),   # email notifications on (when SMTP is configured)
+    ("tasks", "rubric_json", "TEXT NOT NULL DEFAULT '{}'"),  # weights and extra criteria, see rubric.py
+    ("submissions", "review_state", "TEXT NOT NULL DEFAULT 'done'"),  # 'pending' while the AI review runs
+    ("submissions", "code_hash", "TEXT"),
+    ("submissions", "review_requested_at", "TIMESTAMP"),    # when the running AI review was asked for                   # same code + tests + rubric → reuse the AI review
+    ("reviews", "model", "TEXT"),
+    ("reviews", "fallback_reason", "TEXT"),                 # why the AI review fell back to heuristics
+    ("reviews", "weights_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("reviews", "criteria_json", "TEXT NOT NULL DEFAULT '[]'"),  # scores for the task's extra criteria
 ]
 
 if not IS_PG:
@@ -205,6 +232,8 @@ def init_db() -> None:
             if stmt.strip():
                 db.run(stmt)
         _migrate(db)
+        # A review that was running when the server stopped will never finish: keep its preliminary result.
+        db.run("UPDATE submissions SET review_state = 'done' WHERE review_state = 'pending'")
         if IS_PG:
             # Supabase exposes the public schema through its REST API with the publishable key.
             # RLS with no policies closes that door; the backend's postgres role bypasses RLS.

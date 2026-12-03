@@ -8,11 +8,14 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+import os
+import secrets
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import adaptive, grading, hints, roster, similarity
+from . import adaptive, attention, grading, hints, notify, roster, rubric, similarity, taskstats
 from .auth import CurrentUser, current_user, require_teacher
 from .db import row_to_dict, session
 from .tags import label
@@ -69,6 +72,15 @@ class TaskIn(BaseModel):
     group_name: str | None = Field(default=None, max_length=40)
     published: bool = True
     difficulty: int = Field(default=1, ge=1, le=3)
+    rubric: dict | None = None             # see rubric.py; None or {} = default weights
+
+    @field_validator("rubric")
+    @classmethod
+    def _rubric(cls, v: dict | None) -> dict:
+        try:
+            return rubric.stored(rubric.validate(v))
+        except (rubric.RubricError, TypeError, ValueError) as exc:
+            raise ValueError(str(exc))
 
     @field_validator("deadline")
     @classmethod
@@ -93,6 +105,7 @@ def _task_params(body: TaskIn) -> dict:
         "tests": json.dumps([t.model_dump() for t in body.tests], ensure_ascii=False),
         "deadline": body.deadline, "max_attempts": body.max_attempts, "group_name": body.group_name,
         "published": 1 if body.published else 0, "difficulty": body.difficulty,
+        "rubric": json.dumps(body.rubric or {}, ensure_ascii=False),
     }
 
 
@@ -100,8 +113,9 @@ def _task_params(body: TaskIn) -> dict:
 def create_task(body: TaskIn, _: CurrentUser = Depends(require_teacher)):
     with session() as db:
         tid = db.insert(
-            "INSERT INTO tasks(title, topic, description, function_name, starter_code, tests_json, deadline, max_attempts, group_name, published, difficulty) "
-            "VALUES (:title, :topic, :description, :fn, :starter, :tests, :deadline, :max_attempts, :group_name, :published, :difficulty)",
+            "INSERT INTO tasks(title, topic, description, function_name, starter_code, tests_json, deadline, max_attempts, "
+            "group_name, published, difficulty, rubric_json) VALUES (:title, :topic, :description, :fn, :starter, :tests, "
+            ":deadline, :max_attempts, :group_name, :published, :difficulty, :rubric)",
             **_task_params(body))
         return row_to_dict(db.one("SELECT * FROM tasks WHERE id = :id", id=tid))
 
@@ -114,7 +128,7 @@ def update_task(task_id: int, body: TaskIn, _: CurrentUser = Depends(require_tea
         db.run(
             "UPDATE tasks SET title = :title, topic = :topic, description = :description, function_name = :fn, "
             "starter_code = :starter, tests_json = :tests, deadline = :deadline, max_attempts = :max_attempts, "
-            "group_name = :group_name, published = :published, difficulty = :difficulty WHERE id = :id",
+            "group_name = :group_name, published = :published, difficulty = :difficulty, rubric_json = :rubric WHERE id = :id",
             {**_task_params(body), "id": task_id})
         return row_to_dict(db.one("SELECT * FROM tasks WHERE id = :id", id=task_id))
 
@@ -147,6 +161,59 @@ def bulk_update_tasks(body: TaskBulk, _: CurrentUser = Depends(require_teacher))
         for tid in body.ids:
             db.run(f"UPDATE tasks SET {sets} WHERE id = :id", {**values, "id": tid})
     return {"updated": len(body.ids), "fields": sorted(values)}
+
+
+# ------------------------------------------------------------------ tasks as JSON (share a bank between courses)
+EXPORT_FORMAT = "codeassess-tasks"
+EXPORT_FIELDS = ("title", "topic", "description", "function_name", "starter_code", "tests", "difficulty", "rubric")
+
+
+@router.get("/tasks/export")
+def export_tasks(ids: str | None = None, _: CurrentUser = Depends(require_teacher)):
+    """Task content without course specifics (deadline, group, attempt limit, publication)."""
+    wanted = {int(x) for x in (ids or "").split(",") if x.strip().isdigit()}
+    with session() as db:
+        tasks = [row_to_dict(t) for t in db.all("SELECT * FROM tasks ORDER BY difficulty, id")]
+    if wanted:
+        tasks = [t for t in tasks if t["id"] in wanted]
+    data = {"format": EXPORT_FORMAT, "version": 1, "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tasks": [{k: t.get(k) for k in EXPORT_FIELDS} for t in tasks]}
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return Response(json.dumps(data, ensure_ascii=False, indent=2), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="codeassess-tasks-{stamp}.json"'})
+
+
+class TasksImport(BaseModel):
+    format: str = EXPORT_FORMAT
+    tasks: list[dict] = Field(min_length=1, max_length=500)
+
+
+@router.post("/tasks/import")
+def import_tasks(body: TasksImport, _: CurrentUser = Depends(require_teacher)):
+    """Creates the tasks as drafts. A task with the same title, function and tests as an existing one is skipped."""
+    if body.format != EXPORT_FORMAT:
+        raise HTTPException(400, "Это не файл заданий AI-CodeAssess")
+    created, skipped, errors = [], [], []
+    with session() as db:
+        existing = {(t["title"], t["function_name"], t["tests_json"]) for t in db.all("SELECT title, function_name, tests_json FROM tasks")}
+        for i, raw in enumerate(body.tasks, 1):
+            try:
+                t = TaskIn(**{k: raw.get(k) for k in EXPORT_FIELDS if raw.get(k) is not None}, published=False)
+            except ValueError as exc:
+                first = exc.errors()[0] if hasattr(exc, "errors") else {"msg": str(exc), "loc": ()}
+                errors.append(f"Задание {i} «{raw.get('title', '?')}»: {'.'.join(map(str, first.get('loc', ())))} — {first.get('msg')}")
+                continue
+            params = _task_params(t)
+            if (params["title"], params["fn"], params["tests"]) in existing:
+                skipped.append(params["title"])
+                continue
+            tid = db.insert(
+                "INSERT INTO tasks(title, topic, description, function_name, starter_code, tests_json, deadline, max_attempts, "
+                "group_name, published, difficulty, rubric_json) VALUES (:title, :topic, :description, :fn, :starter, :tests, "
+                ":deadline, :max_attempts, :group_name, :published, :difficulty, :rubric)", **params)
+            existing.add((params["title"], params["fn"], params["tests"]))
+            created.append({"id": tid, "title": params["title"]})
+    return {"created": created, "skipped": skipped, "errors": errors}
 
 
 @router.delete("/tasks/{task_id}")
@@ -218,8 +285,13 @@ class GradeIn(BaseModel):
 
 
 @router.put("/grades")
-def set_grade(body: GradeIn, user: CurrentUser = Depends(require_teacher)):
+def set_grade(body: GradeIn, background: BackgroundTasks, user: CurrentUser = Depends(require_teacher)):
     with session() as db:
+        if notify.enabled():
+            to = notify.recipient(db, body.student_id)
+            task = db.one("SELECT title FROM tasks WHERE id = :id", id=body.task_id)
+            if to and task:
+                background.add_task(notify.send, to, *notify.grade_message(task["title"], body.score, body.comment.strip()))
         if body.score is None:
             db.run("DELETE FROM grades WHERE student_id = :s AND task_id = :t", {"s": body.student_id, "t": body.task_id})
         else:
@@ -297,6 +369,82 @@ def export_gradebook(format: str = "xlsx", group: str | None = None, tasks: str 
     wb.save(buf)
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers=disposition("xlsx"))
+
+
+# ------------------------------------------------------------------ comments on a submission's code
+class CommentIn(BaseModel):
+    line: int | None = Field(default=None, ge=1, le=5000)
+    text: str = Field(min_length=1, max_length=4000)
+
+
+def _submission_for(db, sub_id: int, user: CurrentUser) -> dict:
+    sub = db.one("SELECT s.id, s.student_id, s.task_id, s.code, t.title FROM submissions s JOIN tasks t ON t.id = s.task_id "
+                 "WHERE s.id = :id", id=sub_id)
+    if sub is None or (not user.is_teacher and sub["student_id"] != user.student_id):
+        raise HTTPException(404, "Попытка не найдена")
+    return sub
+
+
+@router.get("/submissions/{sub_id}/comments")
+def list_comments(sub_id: int, user: CurrentUser = Depends(current_user)):
+    with session() as db:
+        _submission_for(db, sub_id, user)
+        rows = db.all("SELECT id, line, author_role, author_name, text, created_at FROM comments "
+                      "WHERE submission_id = :id ORDER BY id", id=sub_id)
+    return [row_to_dict(r) for r in rows]
+
+
+@router.post("/submissions/{sub_id}/comments")
+def add_comment(sub_id: int, body: CommentIn, background: BackgroundTasks, user: CurrentUser = Depends(current_user)):
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "Пустой комментарий")
+    with session() as db:
+        sub = _submission_for(db, sub_id, user)
+        if body.line and body.line > len(sub["code"].splitlines()):
+            raise HTTPException(400, "В решении нет такой строки")
+        cid = db.insert("INSERT INTO comments(submission_id, line, author_role, author_name, text) VALUES (:s, :l, :r, :n, :x)",
+                        s=sub_id, l=body.line, r=user.role, n=user.name, x=text)
+        row = db.one("SELECT id, line, author_role, author_name, text, created_at FROM comments WHERE id = :id", id=cid)
+        if user.is_teacher and notify.enabled() and (to := notify.recipient(db, sub["student_id"])):
+            background.add_task(notify.send, to, *notify.comment_message(sub["title"], body.line, text))
+    return row_to_dict(row)
+
+
+@router.delete("/comments/{comment_id}")
+def delete_comment(comment_id: int, user: CurrentUser = Depends(current_user)):
+    with session() as db:
+        c = db.one("SELECT c.id, c.author_role, c.author_name, s.student_id FROM comments c "
+                   "JOIN submissions s ON s.id = c.submission_id WHERE c.id = :id", id=comment_id)
+        mine = c and (user.is_teacher or (c["author_role"] == "student" and c["student_id"] == user.student_id))
+        if not mine:
+            raise HTTPException(404, "Комментарий не найден")
+        db.run("DELETE FROM comments WHERE id = :id", {"id": comment_id})
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ teacher overview & task analytics
+@router.get("/attention")
+def get_attention(group: str | None = None, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        return attention.collect(db, group or None)
+
+
+@router.get("/analytics/tasks")
+def get_task_stats(group: str | None = None, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        return taskstats.compute(db, group or None)
+
+
+# ------------------------------------------------------------------ scheduled jobs (GitHub Actions)
+@router.post("/cron/reminders")
+def cron_reminders(x_cron_secret: str | None = Header(default=None)):
+    """Deadline reminders by email; called hourly by .github/workflows/reminders.yml with the CRON_SECRET."""
+    expected = os.environ.get("CRON_SECRET", "")
+    if not expected or not x_cron_secret or not secrets.compare_digest(expected, x_cron_secret):
+        raise HTTPException(403, "Неверный ключ планировщика")
+    with session() as db:
+        return notify.run_reminders(db)
 
 
 # ------------------------------------------------------------------ similarity check (teacher)
