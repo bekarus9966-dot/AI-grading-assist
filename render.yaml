@@ -25,3 +25,30 @@ services:
         sync: false
       - key: LLM_PROVIDER
         value: auto
+
+  # Same API in the US: Gemini refuses requests from Render's Singapore region ("User location is not supported").
+  # This is the live backend; the Singapore service above is kept only until the switch is confirmed.
+  - type: web
+    name: codeassess-api-us
+    runtime: python
+    plan: free
+    region: oregon
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: DATABASE_URL          # same Supabase Session pooler URI as the Singapore service
+        sync: false
+      - key: SUPABASE_URL
+        value: https://hnhqvyhjqqiykulmoary.supabase.co
+      - key: TEACHER_EMAILS
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://bekarus9966-dot.github.io,https://ai-grading-assist.netlify.app
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: auto
