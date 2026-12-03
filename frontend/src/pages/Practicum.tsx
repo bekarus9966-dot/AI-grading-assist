@@ -3,13 +3,18 @@ import CodeMirror from "@uiw/react-codemirror";
 import { python } from "@codemirror/lang-python";
 import { keymap } from "@codemirror/view";
 import { api, fmt, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
-import { pyRunner, type RunResult } from "../pyRunner";
+import { isLowMemoryDevice, pyRunner, type RunResult } from "../pyRunner";
 import ReviewCard from "../components/ReviewCard";
 
 const codeKey = (taskId: number, studentId: number) => `codeassess:code:${taskId}:${studentId}`;
 
 export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: boolean }) {
   const isTeacher = me.role === "teacher";
+
+  // Desktop: get Python ready while the student reads the task. Phones: wait for the first run.
+  useEffect(() => {
+    if (!isLowMemoryDevice()) pyRunner.warmup().catch(() => {});
+  }, []);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [taskId, setTaskId] = useState<number | null>(null);

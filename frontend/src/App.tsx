@@ -44,7 +44,7 @@ function Shell() {
   const [health, setHealth] = useState<Health | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [meError, setMeError] = useState("");
-  const [py, setPy] = useState<{ status: string; info?: string }>({ status: "loading" });
+  const [py, setPy] = useState<{ status: string; info?: string }>({ status: "idle" });
   const [query, setQuery] = useState<AnalysisQuery>({ source: "platform" });
 
   useEffect(() => {
@@ -85,9 +85,10 @@ function Shell() {
           ))}
         </nav>
         <div className="status">
-          <span className={`badge ${py.status === "ready" ? "ok" : py.status === "error" ? "" : "warn"}`} title={py.info}>
+          <span className={`badge ${py.status === "ready" ? "ok" : py.status === "loading" ? "warn" : ""}`}
+            title={py.status === "idle" ? "Python загрузится при первом запуске кода" : py.info}>
             <span className="dot" />
-            <span className="long">{py.status === "ready" ? "Python готов" : py.status === "error" ? "Python: ошибка загрузки" : "Загрузка Python…"}</span>
+            <span className="long">{{ ready: "Python готов", error: "Python: ошибка загрузки", loading: "Загрузка Python…" }[py.status] ?? "Python: по запросу"}</span>
             <span className="short">Python</span>
           </span>
           {health ? (

@@ -9,21 +9,30 @@ export interface RunResult {
   timedOut?: boolean;
 }
 
-type Status = "loading" | "ready" | "error";
+type Status = "idle" | "loading" | "ready" | "error";
 type Listener = (s: Status, info?: string) => void;
 
-/** Owns one Pyodide worker. A run that exceeds the timeout kills and respawns the worker. */
+/** Phones (touch-first or narrow screens) have little memory per tab: there Pyodide loads on first run only. */
+export const isLowMemoryDevice = () =>
+  window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(max-width: 720px)").matches;
+
+/**
+ * Owns one Pyodide worker, started lazily: Pyodide is ~10 MB of WebAssembly, and starting it on page load
+ * crashed iOS Safari tabs before the user even signed in. A run that exceeds the timeout kills and respawns it.
+ */
 class PyRunner {
-  private worker!: Worker;
-  private ready!: Promise<void>;
+  private worker: Worker | null = null;
+  private ready: Promise<void> | null = null;
   private seq = 0;
   private pending = new Map<number, (r: RunResult) => void>();
   private listeners = new Set<Listener>();
-  status: Status = "loading";
+  status: Status = "idle";
   info = "";
 
-  constructor() {
-    this.spawn();
+  /** Start loading Python now (idempotent). */
+  warmup() {
+    if (!this.worker) this.spawn();
+    return this.ready!;
   }
 
   onStatus(fn: Listener) {
@@ -41,8 +50,9 @@ class PyRunner {
   private spawn() {
     this.setStatus("loading");
     this.worker = new Worker("/pyodide-worker.js");
-    this.ready = new Promise((resolve, reject) => {
-      this.worker.onmessage = (ev) => {
+    const worker = this.worker;
+    this.ready = new Promise<void>((resolve, reject) => {
+      worker.onmessage = (ev) => {
         const m = ev.data;
         if (m.type === "ready") {
           this.setStatus("ready", `Python (Pyodide ${m.version})`);
@@ -55,21 +65,26 @@ class PyRunner {
           this.pending.delete(m.id);
         }
       };
-      this.worker.onerror = (e) => {
-        this.setStatus("error", e.message);
+      worker.onerror = (e) => {
+        this.setStatus("error", e.message || "Не удалось запустить Python в этом браузере");
         reject(new Error(e.message));
       };
+    });
+    // A failed load is reported through the status badge; callers awaiting `ready` get the rejection.
+    this.ready.catch(() => {
+      if (this.worker === worker) this.worker = null;
     });
   }
 
   async run(code: string, opts: { functionName?: string; tests?: TaskTest[]; timeoutMs?: number } = {}): Promise<RunResult> {
-    await this.ready;
+    await this.warmup();
+    const worker = this.worker!;
     const id = ++this.seq;
     const timeoutMs = opts.timeoutMs ?? 5000;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        this.worker.terminate();
+        worker.terminate();
         this.spawn();
         resolve({
           stdout: "", stderr: "", tests: [], durationMs: timeoutMs, timedOut: true,
@@ -80,7 +95,7 @@ class PyRunner {
         clearTimeout(timer);
         resolve(r);
       });
-      this.worker.postMessage({ id, code, functionName: opts.functionName, tests: opts.tests });
+      worker.postMessage({ id, code, functionName: opts.functionName, tests: opts.tests });
     });
   }
 }
