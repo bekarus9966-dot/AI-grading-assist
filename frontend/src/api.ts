@@ -4,7 +4,9 @@ export interface TaskTest { args: unknown[]; expected: unknown; kind: "basic" | 
 export interface Task {
   id: number; title: string; topic: string; description: string;
   function_name: string; starter_code: string; tests: TaskTest[]; max_score: number;
+  deadline: string | null; max_attempts: number | null; group_name: string | null; published: number;
 }
+export type TaskInput = Omit<Task, "id" | "max_score" | "published"> & { published: boolean };
 export interface Student { id: number; name: string; group_name: string }
 export interface TestResult { args: unknown[]; expected: unknown; actual: unknown; passed: boolean; error: string | null; kind: string }
 export interface Issue { severity: "error" | "warning" | "info"; line: number | null; message: string; tag: string; label?: string }
@@ -17,7 +19,7 @@ export interface SubmissionRow {
   group_name: string; tests_passed: number; tests_total: number; created_at: string; mode: string; score: number;
   correctness: number; quality: number; style: number; edge_cases: number; summary: string; error_tags: string[];
 }
-export interface Health { status: string; llm: { available: boolean; provider: string | null; model: string | null; reason: string | null }; oulad_mode: "real" | "demo"; database: string; auth_enabled: boolean }
+export interface Health { status: string; database_ok?: boolean; llm: { available: boolean; provider: string | null; model: string | null; reason: string | null }; oulad_mode: "real" | "demo"; database: string; auth_enabled: boolean }
 export interface OuladMeta {
   mode: "real" | "demo"; data_dir: string; required_files: string[]; vle_available: boolean;
   modules: string[]; presentations: string[]; module_presentations: { code_module: string; code_presentation: string }[];
@@ -62,12 +64,35 @@ export interface AnalysisQuery {
   use_llm?: boolean;
 }
 
-export interface Me { id: string; email: string; name: string; role: "teacher" | "student"; student_id: number | null; auth_enabled: boolean }
+export interface Me { id: string; email: string; name: string; role: "teacher" | "student"; student_id: number | null; group_name: string | null; auth_enabled: boolean }
+
+export interface GradeCell {
+  auto: number | null; hints: number; penalty: number; override: number | null; comment: string; final: number | null;
+  attempts: number; max_attempts: number | null; late: boolean; missing: boolean; submitted_at: string | null;
+  submission_id: number | null; tests: string | null;
+}
+export interface GradeSummary { assigned: number; done: number; mean: number | null; late: number; missing: number }
+export interface Gradebook {
+  tasks: Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts" | "group_name">[];
+  rows: { student: Student; cells: Record<string, GradeCell>; summary: GradeSummary }[];
+  hint_penalty: number;
+}
+export interface Group { group_name: string; students: number }
+export interface SimilarSub { id: number; student_id: number; student_name: string; group_name: string; code: string; created_at: string }
+export interface Similarity { compared: number; pairs: { a: SimilarSub; b: SimilarSub; similarity: number }[] }
+export interface Hint { id?: number; text: string; mode: "llm" | "rules"; created_at?: string }
+export interface Progress {
+  student: Student; summary: GradeSummary; hint_penalty: number;
+  tasks: { task: Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts">; grade: GradeCell; best: number | null; scores: number[] }[];
+  timeline: { id: number; task_title: string; created_at: string; score: number; tests: string }[];
+  errors: { tag: string; label: string; count: number; topics: string[] }[];
+  recommendations: { kind: "deadline" | "missing" | "topic" | "error" | "ok"; text: string }[];
+}
 
 /** Backend origin: empty = same origin (local single-server mode), else e.g. https://codeassess-api.onrender.com */
 const API_BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
-async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function send(url: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const token = await accessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -85,10 +110,15 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     } catch { /* not JSON */ }
     throw new Error(msg);
   }
-  return res.json();
+  return res;
 }
-const post = <T,>(url: string, body: unknown) =>
-  request<T>(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const request = async <T,>(url: string, init: RequestInit = {}): Promise<T> => (await send(url, init)).json();
+const qs = (params: Record<string, string | number | null | undefined>) =>
+  new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)])).toString();
+const withBody = <T,>(method: string) => (url: string, body: unknown) =>
+  request<T>(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const post = <T,>(url: string, body: unknown) => withBody<T>("POST")(url, body);
+const put = <T,>(url: string, body: unknown) => withBody<T>("PUT")(url, body);
 
 export const api = {
   health: () => request<Health>("/api/health"),
@@ -97,7 +127,37 @@ export const api = {
   students: () => request<Student[]>("/api/students"),
   createStudent: (name: string, group_name: string) => post<Student>("/api/students", { name, group_name }),
   submit: (body: { task_id: number; student_id: number | null; code: string; stdout: string; stderr: string; test_results: TestResult[]; use_llm: boolean }) =>
-    post<{ submission_id: number; tests_passed: number; tests_total: number; review: Review }>("/api/submissions", body),
+    post<{ submission_id: number; tests_passed: number; tests_total: number; review: Review; attempts_used: number; late: boolean }>("/api/submissions", body),
+  createTask: (t: TaskInput) => post<Task>("/api/tasks", t),
+  updateTask: (id: number, t: TaskInput) => put<Task>(`/api/tasks/${id}`, t),
+  deleteTask: (id: number) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: "DELETE" }),
+  groups: () => request<Group[]>("/api/groups"),
+  updateStudent: (id: number, patch: { name?: string; group_name?: string }) =>
+    request<Student>(`/api/students/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }),
+  gradebook: (group?: string) => request<Gradebook>(`/api/gradebook?${qs({ group })}`),
+  setGrade: (body: { student_id: number; task_id: number; score: number | null; comment: string }) => put<{ ok: boolean }>("/api/grades", body),
+  /** Downloads the gradebook through the authorised API and hands the file to the browser. */
+  exportGradebook: async (format: "xlsx" | "csv", group?: string) => {
+    const res = await send(`/api/gradebook/export?${qs({ format, group })}`);
+    const cd = res.headers.get("Content-Disposition") ?? "";
+    const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(cd)?.[1] ?? `gradebook.${format}`);
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+  similarity: (task_id: number, group?: string, threshold = 85) => request<Similarity>(`/api/similarity?${qs({ task_id, group, threshold })}`),
+  hints: (task_id: number, student_id?: number | null) =>
+    request<{ hints: Hint[]; max: number; penalty: number }>(`/api/hints?${qs({ task_id, student_id })}`),
+  requestHint: (body: { task_id: number; student_id?: number | null; code: string; test_results: TestResult[] }) =>
+    post<Hint & { used: number; max: number; penalty: number }>("/api/hints", body),
+  draft: (task_id: number, student_id?: number | null) =>
+    request<{ code: string | null; updated_at: string | null }>(`/api/drafts/${task_id}?${qs({ student_id })}`),
+  saveDraft: (task_id: number, code: string, student_id?: number | null) =>
+    put<{ ok: boolean; saved_at: string }>(`/api/drafts/${task_id}`, { code, student_id }),
+  progress: (student_id?: number | null) => request<Progress>(`/api/progress?${qs({ student_id })}`),
   submissions: (params: { task_id?: number; student_id?: number } = {}) => {
     const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v).map(([k, v]) => [k, String(v)]));
     return request<SubmissionRow[]>(`/api/submissions?${q}`);
@@ -125,3 +185,9 @@ export const LEVEL_LABEL: Record<Level, string> = { high: "Высокий", medi
 export const LEVEL_COLOR: Record<Level, string> = { high: "#0aac23", medium: "#fbb315", low: "#dc3c3d" };
 export const fmt = (v: unknown) => (typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v));
 export const SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+
+/** Dates from the API are UTC ("YYYY-MM-DD HH:MM:SS" or ISO with Z); show them in the viewer's time zone. */
+export const toDate = (v: string) => new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? v : v.replace(" ", "T") + "Z");
+export const fmtDate = (v: string | null | undefined, withTime = true) =>
+  v ? toDate(v).toLocaleString("ru-RU", withTime ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" } : { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
+export const scoreLevel = (v: number, th = { pass: 40, high: 70 }): Level => (v >= th.high ? "high" : v >= th.pass ? "medium" : "low");

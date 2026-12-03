@@ -106,12 +106,45 @@ CREATE TABLE IF NOT EXISTS score_records (
     assessment_order REAL NOT NULL,
     score REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS grades (
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    score REAL NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    teacher TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (student_id, task_id)
+);
+CREATE TABLE IF NOT EXISTS hints (
+    id {PK},
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS drafts (
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (student_id, task_id)
+);
 CREATE INDEX IF NOT EXISTS ix_sub_task ON submissions(task_id, student_id);
+CREATE INDEX IF NOT EXISTS ix_hint ON hints(student_id, task_id);
 CREATE INDEX IF NOT EXISTS ix_rev_sub ON reviews(submission_id);
 CREATE INDEX IF NOT EXISTS ix_sr_ds ON score_records(dataset_id)
 """
 
-TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records")
+TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records", "grades", "hints", "drafts")
+
+# Columns added after the first release: (table, column, DDL type). Added on startup if missing.
+MIGRATIONS = [
+    ("tasks", "deadline", "TEXT"),                      # UTC ISO 8601, e.g. 2026-12-10T18:59:00Z; NULL = no deadline
+    ("tasks", "max_attempts", "INTEGER"),               # NULL = unlimited
+    ("tasks", "group_name", "TEXT"),                    # NULL = every group
+    ("tasks", "published", "INTEGER NOT NULL DEFAULT 1"),
+]
 
 if not IS_PG:
     from sqlalchemy import event
@@ -151,11 +184,21 @@ def session():
         yield DB(conn)
 
 
+def _migrate(db: DB) -> None:
+    from sqlalchemy import inspect
+
+    insp = inspect(db.conn)
+    for table, column, ddl in MIGRATIONS:
+        if column not in {c["name"] for c in insp.get_columns(table)}:
+            db.run(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db() -> None:
     with session() as db:
         for stmt in SCHEMA.split(";"):
             if stmt.strip():
                 db.run(stmt)
+        _migrate(db)
         if IS_PG:
             # Supabase exposes the public schema through its REST API with the publishable key.
             # RLS with no policies closes that door; the backend's postgres role bypasses RLS.

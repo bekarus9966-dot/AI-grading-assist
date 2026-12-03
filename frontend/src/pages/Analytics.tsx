@@ -4,7 +4,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import {
-  api, LEVEL_COLOR, LEVEL_LABEL, SERIES, type AnalysisQuery, type Analytics, type Dataset, type Insights,
+  api, LEVEL_COLOR, LEVEL_LABEL, SERIES, type AnalysisQuery, type Analytics, type Dataset, type Group, type Insights,
   type Level, type OuladMeta, type SourceKind, type StudentStat,
 } from "../api";
 
@@ -13,6 +13,8 @@ const AXIS = { fontSize: 11, fill: "#687385" };
 const GRID = "#eef0f3";
 const BLUE_RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"];
 const cellColor = (v: number) => BLUE_RAMP[Math.min(6, Math.floor(v / (100 / 7)))];
+// Category ticks show a shortened name; the tooltip title shows the full one.
+const fullLabel = (label: unknown, payload: ReadonlyArray<{ payload?: { full?: string } }>) => payload?.[0]?.payload?.full ?? String(label);
 const short = (s: string, n = 16) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
 /** True on phone-width screens; charts drop outside labels and shorten axis ticks there. */
@@ -35,6 +37,7 @@ export default function AnalyticsPage({ query, onQueryChange, llmAvailable }: Pr
   const [error, setError] = useState("");
   const [thresholds, setThresholds] = useState({ pass: 40, high: 70 });
   const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
   const [oulad, setOulad] = useState<OuladMeta | null>(null);
   const [insights, setInsights] = useState<Insights | null>(null);
   const [insLoading, setInsLoading] = useState(false);
@@ -44,6 +47,7 @@ export default function AnalyticsPage({ query, onQueryChange, llmAvailable }: Pr
 
   useEffect(() => {
     api.datasets().then(setDatasets).catch(() => {});
+    api.groups().then(setGroups).catch(() => {});
     api.ouladMeta().then(setOulad).catch(() => {});
   }, []);
 
@@ -121,6 +125,15 @@ export default function AnalyticsPage({ query, onQueryChange, llmAvailable }: Pr
                 {oulad.module_presentations.map((x) => (
                   <option key={x.code_module + x.code_presentation} value={`${x.code_module}|${x.code_presentation}`}>{x.code_module} · {x.code_presentation}</option>
                 ))}
+              </select>
+            </label>
+          )}
+          {query.source === "platform" && (
+            <label className="field">Группа
+              <select value={query.platform?.group_name ?? ""}
+                onChange={(e) => onQueryChange({ source: "platform", platform: { group_name: e.target.value || null } })}>
+                <option value="">Все группы</option>
+                {groups.map((g) => <option key={g.group_name} value={g.group_name}>{g.group_name} ({g.students})</option>)}
               </select>
             </label>
           )}
@@ -274,8 +287,8 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} domain={[0, 100]} />
-              <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full}
-                formatter={(v, n) => [n === "mean" ? v : `${v}%`, n === "mean" ? "Средний балл" : "Сдали"]} />
+              <Tooltip labelFormatter={fullLabel}
+                formatter={(v, n): [string, string] => [n === "mean" ? String(v) : `${v}%`, n === "mean" ? "Средний балл" : "Сдали"]} />
               <ReferenceLine y={data.thresholds.pass} stroke="#687385" strokeDasharray="4 4" />
               <Bar dataKey="mean" fill={SERIES[0]} radius={[4, 4, 0, 0]} />
             </BarChart>
@@ -289,7 +302,7 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} allowDecimals={false} />
-              <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full} formatter={(v, n) => [v, LEVEL_LABEL[n as Level]]} />
+              <Tooltip labelFormatter={fullLabel} formatter={(v, n): [string, string] => [String(v), LEVEL_LABEL[n as Level]]} />
               <Legend formatter={(v) => LEVEL_LABEL[v as Level]} wrapperStyle={{ fontSize: 12 }} />
               {LEVELS.slice().reverse().map((l) => (
                 <Bar key={l} dataKey={l} stackId="lv" fill={LEVEL_COLOR[l]} stroke="#fff" strokeWidth={1} />
@@ -320,7 +333,7 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} domain={[0, 100]} />
-              <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full} />
+              <Tooltip labelFormatter={fullLabel} />
               <Legend wrapperStyle={{ fontSize: 12 }} />
               {pickedStudents.map((st) => <Bar key={st.key} dataKey={st.name} fill={color(st)} radius={[4, 4, 0, 0]} />)}
             </BarChart>
@@ -330,7 +343,7 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} domain={[0, 100]} />
-              <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full} />
+              <Tooltip labelFormatter={fullLabel} />
               <Legend wrapperStyle={{ fontSize: 12 }} />
               <ReferenceLine y={data.thresholds.pass} stroke="#687385" strokeDasharray="4 4" />
               <Line dataKey="Среднее по группе" stroke="#8a93a3" strokeDasharray="5 4" strokeWidth={2} dot={false} />

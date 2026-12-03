@@ -14,8 +14,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analytics, insights, llm, oulad, reviewer, uploads
+from . import analytics, grading, insights, llm, oulad, reviewer, uploads
 from .auth import AUTH_ENABLED, CurrentUser, current_user, require_teacher
+from .routes import router as course_router, student_group, task_for
 from .db import IS_PG, init_db, row_to_dict, session
 from .settings import csv_env
 from .tags import label
@@ -37,27 +38,43 @@ app.add_middleware(
     allow_origins=csv_env("CORS_ORIGINS") or ["http://localhost:5173"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],  # file name of gradebook exports
 )
+app.include_router(course_router)
 
 
 # ------------------------------------------------------------------ meta
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def health():
-    return {"status": "ok", "llm": llm.status(), "oulad_mode": oulad.meta()["mode"],
-            "database": "postgres" if IS_PG else "sqlite", "auth_enabled": AUTH_ENABLED}
+    # Touches the database too: the keepalive ping that wakes Render also keeps Supabase from pausing.
+    try:
+        with session() as db:
+            db.scalar("SELECT 1")
+        db_ok = True
+    except Exception:
+        db_ok = False
+    return {"status": "ok" if db_ok else "degraded", "llm": llm.status(), "oulad_mode": oulad.meta()["mode"],
+            "database": "postgres" if IS_PG else "sqlite", "database_ok": db_ok, "auth_enabled": AUTH_ENABLED}
 
 
 @app.get("/api/me")
 def me(user: CurrentUser = Depends(current_user)):
+    with session() as db:
+        group = student_group(db, user.student_id)
     return {"id": user.id, "email": user.email, "name": user.name, "role": user.role,
-            "student_id": user.student_id, "auth_enabled": AUTH_ENABLED}
+            "student_id": user.student_id, "group_name": group, "auth_enabled": AUTH_ENABLED}
 
 
 # ------------------------------------------------------------------ tasks & students
 @app.get("/api/tasks")
-def list_tasks(_: CurrentUser = Depends(current_user)):
+def list_tasks(user: CurrentUser = Depends(current_user)):
+    """Teachers see every task; students only published tasks assigned to their group (or to everyone)."""
     with session() as db:
-        return [row_to_dict(r) for r in db.all("SELECT * FROM tasks ORDER BY id")]
+        tasks = [row_to_dict(r) for r in db.all("SELECT * FROM tasks ORDER BY id")]
+        if user.is_teacher:
+            return tasks
+        group = student_group(db, user.student_id)
+    return [t for t in tasks if t["published"] and grading.applies_to(t, group)]
 
 
 @app.get("/api/students")
@@ -111,12 +128,12 @@ def create_submission(body: SubmissionIn, user: CurrentUser = Depends(current_us
     if student_id is None:
         raise HTTPException(400, "Не выбран студент")
     with session() as db:
-        task = db.one("SELECT * FROM tasks WHERE id = :id", id=body.task_id)
-        if task is None:
-            raise HTTPException(404, "Задание не найдено")
+        task = task_for(db, body.task_id, user)
         if db.one("SELECT id FROM students WHERE id = :id", id=student_id) is None:
             raise HTTPException(404, "Студент не найден")
-    task = row_to_dict(task)
+        used = db.scalar("SELECT COUNT(*) FROM submissions WHERE task_id = :t AND student_id = :s", t=body.task_id, s=student_id)
+    if not user.is_teacher and task.get("max_attempts") and used >= task["max_attempts"]:
+        raise HTTPException(409, f"Попытки по заданию закончились ({used} из {task['max_attempts']})")
     tests = [t.model_dump() for t in body.test_results]
     result = reviewer.review(task, body.code, tests, body.stdout, body.stderr, prefer_llm=body.use_llm)
     passed = sum(1 for t in tests if t["passed"])
@@ -135,7 +152,8 @@ def create_submission(body: SubmissionIn, user: CurrentUser = Depends(current_us
              "iss": json.dumps(result["issues"], ensure_ascii=False), "tags": json.dumps(result["error_tags"])},
         )
     result["issues"] = [{**i, "label": label(i.get("tag", ""))} for i in result["issues"]]
-    return {"submission_id": sub_id, "tests_passed": passed, "tests_total": len(tests), "review": result}
+    return {"submission_id": sub_id, "tests_passed": passed, "tests_total": len(tests), "review": result,
+            "attempts_used": used + 1, "late": grading.is_past(task.get("deadline"))}
 
 
 SUBMISSIONS_SQL = """

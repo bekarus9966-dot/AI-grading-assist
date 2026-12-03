@@ -1,19 +1,43 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { api, type AnalysisQuery, type Health, type Me } from "./api";
 import { pyRunner } from "./pyRunner";
 import { supabase } from "./supabase";
-import Practicum from "./pages/Practicum";
-import DataSources from "./pages/DataSources";
-import AnalyticsPage from "./pages/Analytics";
 import Login from "./pages/Login";
 
-type Page = "practicum" | "data" | "analytics";
-const PAGES: { id: Page; label: string; short: string; teacher: boolean }[] = [
-  { id: "practicum", label: "Практикум · Python и AI-проверка", short: "Практикум", teacher: false },
-  { id: "data", label: "Результаты и датасеты", short: "Результаты", teacher: true },
-  { id: "analytics", label: "Аналитический модуль", short: "Аналитика", teacher: true },
+// Each section is its own chunk: a student never downloads the charts and editors of the teacher pages.
+const Practicum = lazy(() => import("./pages/Practicum"));
+const TasksPage = lazy(() => import("./pages/Tasks"));
+const GradebookPage = lazy(() => import("./pages/Gradebook"));
+const ProgressView = lazy(() => import("./pages/Progress"));
+const DataSources = lazy(() => import("./pages/DataSources"));
+const AnalyticsPage = lazy(() => import("./pages/Analytics"));
+
+type Page = "practicum" | "progress" | "tasks" | "gradebook" | "data" | "analytics";
+type Audience = "all" | "teacher" | "student";
+const PAGES: { id: Page; label: string; short: string; who: Audience }[] = [
+  { id: "practicum", label: "Практикум · Python и AI-проверка", short: "Практикум", who: "all" },
+  { id: "progress", label: "Мой прогресс", short: "Прогресс", who: "student" },
+  { id: "tasks", label: "Задания", short: "Задания", who: "teacher" },
+  { id: "gradebook", label: "Журнал", short: "Журнал", who: "teacher" },
+  { id: "data", label: "Результаты и датасеты", short: "Результаты", who: "teacher" },
+  { id: "analytics", label: "Аналитический модуль", short: "Аналитика", who: "teacher" },
 ];
+
+/** Free Render sleeps after 15 min idle; the first request then takes up to a minute. */
+const WAKE_TIMEOUT_MS = 120_000;
+async function waitForServer(onAttempt: (n: number) => void): Promise<Health> {
+  const started = Date.now();
+  for (let n = 1; ; n++) {
+    onAttempt(n);
+    try {
+      return await api.health();
+    } catch (e) {
+      if (Date.now() - started > WAKE_TIMEOUT_MS) throw e;
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  }
+}
 
 const pageFromHash = (): Page => {
   const h = window.location.hash.replace("#", "") as Page;
@@ -46,10 +70,23 @@ function Shell() {
   const [meError, setMeError] = useState("");
   const [py, setPy] = useState<{ status: string; info?: string }>({ status: "idle" });
   const [query, setQuery] = useState<AnalysisQuery>({ source: "platform" });
+  const [waking, setWaking] = useState<{ attempt: number; since: number } | null>(null);
+  const [serverDown, setServerDown] = useState(false);
 
   useEffect(() => {
-    api.health().then(setHealth).catch(() => setHealth(null));
-    api.me().then(setMe).catch((e) => setMeError(e.message));
+    const since = Date.now();
+    // Show the wake-up screen only if the server does not answer quickly.
+    const slow = window.setTimeout(() => setWaking((w) => w ?? { attempt: 1, since }), 2500);
+    waitForServer((attempt) => setWaking((w) => (w ? { ...w, attempt } : w)))
+      .then((h) => {
+        setHealth(h);
+        return api.me().then(setMe).catch((e) => setMeError(e.message));
+      })
+      .catch(() => setServerDown(true))
+      .finally(() => {
+        window.clearTimeout(slow);
+        setWaking(null);
+      });
     const off = pyRunner.onStatus((status, info) => setPy({ status, info }));
     const onHash = () => setPage(pageFromHash());
     window.addEventListener("hashchange", onHash);
@@ -60,7 +97,7 @@ function Shell() {
   }, []);
 
   const isTeacher = me?.role === "teacher";
-  const visible = PAGES.filter((p) => !p.teacher || isTeacher);
+  const visible = PAGES.filter((p) => p.who === "all" || (p.who === "teacher") === isTeacher);
   const current = visible.some((p) => p.id === page) ? page : "practicum";
 
   const go = (p: Page) => {
@@ -98,7 +135,7 @@ function Shell() {
               <span className="short">ИИ</span>
             </span>
           ) : (
-            <span className="badge"><span className="dot" />API недоступен</span>
+            <span className={`badge ${serverDown ? "" : "warn"}`}><span className="dot" />{serverDown ? "API недоступен" : "Подключение…"}</span>
           )}
           {me && me.auth_enabled && (
             <span className="badge user" title={me.email}>
@@ -116,12 +153,47 @@ function Shell() {
             {supabase && <button className="btn small" onClick={() => supabase?.auth.signOut()}>Войти заново</button>}
           </div>
         )}
-        {me && current === "practicum" && <Practicum me={me} llmAvailable={!!health?.llm.available} />}
-        {me && isTeacher && current === "data" && <DataSources onAnalyze={analyze} />}
-        {me && isTeacher && current === "analytics" && (
-          <AnalyticsPage query={query} onQueryChange={setQuery} llmAvailable={!!health?.llm.available} />
+        {waking && <WakeUp attempt={waking.attempt} since={waking.since} />}
+        {serverDown && (
+          <div className="notice error">
+            Сервер не ответил за 2 минуты. Проверьте подключение к интернету и{" "}
+            <button className="btn small" onClick={() => window.location.reload()}>обновите страницу</button>
+          </div>
         )}
+        <Suspense fallback={<div className="panel muted">Загрузка раздела…</div>}>
+          {me && current === "practicum" && <Practicum me={me} llmAvailable={!!health?.llm.available} />}
+          {me && !isTeacher && current === "progress" && <ProgressView />}
+          {me && isTeacher && current === "tasks" && <TasksPage />}
+          {me && isTeacher && current === "gradebook" && <GradebookPage />}
+          {me && isTeacher && current === "data" && <DataSources onAnalyze={analyze} />}
+          {me && isTeacher && current === "analytics" && (
+            <AnalyticsPage query={query} onQueryChange={setQuery} llmAvailable={!!health?.llm.available} />
+          )}
+        </Suspense>
       </main>
     </>
+  );
+}
+
+function WakeUp({ attempt, since }: { attempt: number; since: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, []);
+  const seconds = Math.round((now - since) / 1000);
+  return (
+    <div className="panel wake">
+      <div className="spinner" aria-hidden />
+      <div>
+        <h3>Сервер просыпается…</h3>
+        <p className="muted">
+          Бесплатный сервер засыпает, когда им никто не пользуется, и запускается заново примерно за минуту.
+          Страница откроется сама — ничего нажимать не нужно.
+        </p>
+        <div className="progress-track"><div className="progress-fill" style={{ width: `${Math.min(95, (seconds / 60) * 100)}%` }} /></div>
+        <div className="muted small">Прошло {seconds} с · попытка {attempt}</div>
+      </div>
+    </div>
   );
 }

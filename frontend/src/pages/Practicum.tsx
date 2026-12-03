@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { python } from "@codemirror/lang-python";
 import { keymap } from "@codemirror/view";
-import { api, fmt, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
+import { api, fmt, fmtDate, toDate, type Hint, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
 import { isLowMemoryDevice, pyRunner, type RunResult } from "../pyRunner";
 import ReviewCard from "../components/ReviewCard";
 
@@ -27,6 +27,10 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
   const [history, setHistory] = useState<SubmissionRow[]>([]);
   const [error, setError] = useState("");
   const [newStudent, setNewStudent] = useState("");
+  const [hints, setHints] = useState<{ list: Hint[]; max: number; penalty: number }>({ list: [], max: 3, penalty: 5 });
+  const [hintBusy, setHintBusy] = useState(false);
+  const [saved, setSaved] = useState<"" | "saving" | "saved" | "local">("");
+  const saveTimer = useRef<number>();
 
   useEffect(() => {
     const studentsReq: Promise<Student[]> = isTeacher
@@ -46,15 +50,46 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
 
   useEffect(() => {
     if (!task || !studentId) return;
-    setCode(localStorage.getItem(codeKey(task.id, studentId)) ?? task.starter_code);
+    let cancelled = false;
+    const local = localStorage.getItem(codeKey(task.id, studentId));
+    setCode(local ?? task.starter_code);
     setRun(null);
     setReview(null);
+    setSaved("");
+    // The server copy follows the student across devices; it wins over this browser's copy.
+    api.draft(task.id, studentId)
+      .then((d) => { if (!cancelled && d.code !== null) setCode(d.code); })
+      .catch(() => {});
     api.submissions({ task_id: task.id, student_id: studentId }).then(setHistory).catch(() => setHistory([]));
+    api.hints(task.id, studentId).then((h) => setHints({ list: h.hints, max: h.max, penalty: h.penalty })).catch(() => {});
+    return () => { cancelled = true; };
   }, [task, studentId]);
 
   const onChange = (v: string) => {
     setCode(v);
-    if (task && studentId) localStorage.setItem(codeKey(task.id, studentId), v);
+    if (!task || !studentId) return;
+    localStorage.setItem(codeKey(task.id, studentId), v);
+    setSaved("saving");
+    window.clearTimeout(saveTimer.current);
+    const [tid, sid] = [task.id, studentId];
+    saveTimer.current = window.setTimeout(() => {
+      api.saveDraft(tid, v, sid).then(() => setSaved("saved")).catch(() => setSaved("local"));
+    }, 1200);
+  };
+
+  const askHint = async () => {
+    if (!task || !studentId) return;
+    if (!confirm(`Подсказка снизит итоговый балл за задание на ${hints.penalty}. Продолжить?`)) return;
+    setHintBusy(true);
+    setError("");
+    try {
+      const h = await api.requestHint({ task_id: task.id, student_id: studentId, code, test_results: run?.tests ?? [] });
+      setHints((prev) => ({ ...prev, list: [...prev.list, h], max: h.max }));
+    } catch (e) {
+      setError(`Подсказка недоступна: ${(e as Error).message}`);
+    } finally {
+      setHintBusy(false);
+    }
   };
 
   const execute = useCallback(
@@ -109,6 +144,9 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
   );
 
   const passed = run?.tests.filter((t) => t.passed).length ?? 0;
+  const attemptsLeft = task?.max_attempts ? Math.max(0, task.max_attempts - history.length) : null;
+  const outOfAttempts = !isTeacher && attemptsLeft === 0;
+  const overdue = !!task?.deadline && toDate(task.deadline) < new Date();
 
   return (
     <div className="practicum">
@@ -135,8 +173,8 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
         <div className="task-list" style={{ marginTop: 8 }}>
           {tasks.map((t) => (
             <button key={t.id} className={`task-item ${t.id === taskId ? "active" : ""}`} onClick={() => setTaskId(t.id)}>
-              <div className="t">{t.title}</div>
-              <div className="muted small">{t.topic} · {t.tests.length} тестов</div>
+              <div className="t">{t.title}{isTeacher && !t.published && <span className="chip gray small" style={{ marginLeft: 6 }}>черновик</span>}</div>
+              <div className="muted small">{t.topic}{t.deadline ? ` · до ${fmtDate(t.deadline)}` : ` · ${t.tests.length} тестов`}</div>
             </button>
           ))}
         </div>
@@ -151,7 +189,14 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
                 <h2>{task.title}</h2>
                 <span className="chip">{task.topic}</span> <span className="muted small mono">{task.function_name}()</span>
               </div>
+              <div className="task-meta">
+                {task.deadline && (
+                  <span className={`chip ${overdue ? "low" : "medium"}`}>{overdue ? "Срок прошёл" : "Сдать до"} {fmtDate(task.deadline)}</span>
+                )}
+                {task.max_attempts && <span className={`chip ${attemptsLeft === 0 ? "low" : "gray"}`}>Попыток осталось: {attemptsLeft} из {task.max_attempts}</span>}
+              </div>
             </div>
+            {overdue && !isTeacher && <div className="notice small" style={{ marginBottom: 8 }}>Срок сдачи прошёл: решение можно отправить, но оно будет отмечено как просроченное.</div>}
             <p style={{ marginTop: 0 }}>{task.description}</p>
             <details>
               <summary className="muted small" style={{ cursor: "pointer" }}>Примеры тестов</summary>
@@ -172,8 +217,9 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
           <div className="row" style={{ marginTop: 12 }}>
             <button className="btn" disabled={!!busy} onClick={() => execute(false)}>{busy === "run" ? "Выполняется…" : "▶ Запустить"}</button>
             <button className="btn" disabled={!!busy} onClick={() => execute(true)}>{busy === "tests" ? "Тесты…" : "Прогнать тесты"}</button>
-            <button className="btn primary" disabled={!!busy || !studentId} onClick={checkWithAi}>
-              {busy === "review" ? "ИИ проверяет…" : "Проверить ИИ и сохранить"}
+            <button className="btn primary" disabled={!!busy || !studentId || outOfAttempts} onClick={checkWithAi}
+              title={outOfAttempts ? "Попытки по заданию закончились" : ""}>
+              {busy === "review" ? "ИИ проверяет…" : outOfAttempts ? "Попытки закончились" : "Проверить ИИ и сохранить"}
             </button>
             <label className="row small muted" title={llmAvailable ? "" : "Ключ Claude API не настроен — будет использована эвристическая проверка"}>
               <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} disabled={!llmAvailable} />
@@ -182,6 +228,7 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
             <span className="spacer" />
             <button className="btn ghost small" onClick={() => task && onChange(task.starter_code)}>Сбросить код</button>
             <span className="muted small kbd-hint">Ctrl+Enter — запуск</span>
+            {saved && <span className="muted small save-state">{{ saving: "Сохранение…", saved: "Черновик сохранён", local: "Сохранено только в браузере" }[saved]}</span>}
           </div>
         </div>
 
@@ -203,6 +250,19 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
 
       <aside>
         <ReviewCard review={review} busy={busy === "review"} />
+        <div className="panel">
+          <div className="panel-head" style={{ marginBottom: 8 }}>
+            <h3>Подсказки</h3>
+            <span className="muted small">{hints.list.length} из {hints.max} · −{hints.penalty} за каждую</span>
+          </div>
+          {hints.list.length === 0 && <div className="muted small">Застряли? Подсказка направит к следующему шагу, но не покажет готовое решение.</div>}
+          <ol className="hints">
+            {hints.list.map((h, i) => <li key={h.id ?? i}>{h.text}</li>)}
+          </ol>
+          <button className="btn" disabled={hintBusy || hints.list.length >= hints.max || !studentId} onClick={askHint}>
+            {hintBusy ? "Думаю…" : hints.list.length >= hints.max ? "Подсказки закончились" : `Получить подсказку (−${hints.penalty})`}
+          </button>
+        </div>
         <div className="panel">
           <h3 style={{ marginBottom: 8 }}>История попыток</h3>
           {history.length === 0 && <div className="muted small">Попыток пока нет.</div>}
