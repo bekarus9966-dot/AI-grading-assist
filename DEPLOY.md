@@ -44,6 +44,11 @@ GitHub Pages и Render собирают код из GitHub, поэтому сн�
 2. После деплоя откройте `https://<имя>.onrender.com/api/health` — должно быть
    `"database": "postgres"`, `"auth_enabled": true`, `"llm": {"available": true, "provider": "gemini"}`.
 
+Регион — **Oregon** (сервис `codeassess-api-us`, https://codeassess-api-us.onrender.com). Из Сингапура Gemini
+отвечает `User location is not supported`, и ревью уходило в эвристический режим; регион у существующего
+сервиса Render не меняется, поэтому в `render.yaml` описан второй сервис. Старый `codeassess-api` (Singapore)
+больше не используется.
+
 Бесплатный сервис засыпает через 15 минут без запросов; первый запрос после этого ждёт до минуты
 (сайт в это время показывает экран «Сервер просыпается»). Чтобы этого не было, workflow
 `.github/workflows/keepalive.yml` каждые 10 минут запрашивает `/api/health` (он же делает `SELECT 1`, так что

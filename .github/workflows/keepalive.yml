@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Ping the API
         env:
-          HEALTH_URL: ${{ vars.HEALTH_URL || 'https://codeassess-api-elrl.onrender.com/api/health' }}
+          HEALTH_URL: ${{ vars.HEALTH_URL || 'https://codeassess-api-us.onrender.com/api/health' }}
         run: |
           for i in 1 2 3; do
             if curl -fsS --max-time 90 "$HEALTH_URL"; then echo; exit 0; fi

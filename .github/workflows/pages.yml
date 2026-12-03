@@ -32,7 +32,7 @@ jobs:
         working-directory: frontend
         env:
           VITE_BASE: /${{ github.event.repository.name }}/
-          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://codeassess-api-elrl.onrender.com' }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://codeassess-api-us.onrender.com' }}
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://hnhqvyhjqqiykulmoary.supabase.co' }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_qWMorf8Yzyy1KDvA5OCcxg_v0xummCj' }}
         run: |
