@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
+import { applyFilter, TaskFilterBar, useStoredFilter } from "../components/TaskFilters";
 import CodeMirror from "@uiw/react-codemirror";
 import { python } from "@codemirror/lang-python";
 import Difficulty from "../components/Difficulty";
-import { api, DIFFICULTY, fmtDate, type Group, type Task, type TaskInput, type TaskTest } from "../api";
+import { api, DIFFICULTY, fmtDate, toDate, type Group, type Task, type TaskBulk, type TaskInput, type TaskTest } from "../api";
 import { pyRunner } from "../pyRunner";
 
 interface TestRow { args: string; expected: string; kind: "basic" | "edge" }
@@ -16,6 +17,13 @@ const EMPTY: TaskInput = {
 
 const toRows = (tests: TaskTest[]): TestRow[] =>
   tests.map((t) => ({ args: JSON.stringify(t.args), expected: JSON.stringify(t.expected), kind: t.kind }));
+
+const toInput = (t: Task): TaskInput => ({
+  title: t.title, topic: t.topic, description: t.description, function_name: t.function_name, starter_code: t.starter_code,
+  tests: t.tests, deadline: t.deadline, max_attempts: t.max_attempts, group_name: t.group_name,
+  published: !!t.published, difficulty: t.difficulty,
+});
+const snapshot = (f: TaskInput, r: TestRow[]) => JSON.stringify([f, r]);
 
 /** datetime-local works in local time; the API stores UTC. */
 const toLocalInput = (iso: string | null) => {
@@ -34,6 +42,13 @@ export default function TasksPage() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
+  const [saved, setSaved] = useState(snapshot(EMPTY, toRows(EMPTY.tests)));
+  const [filter, setFilter] = useStoredFilter("tasks-page-filter");
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [bulkForm, setBulkForm] = useState<"" | "group" | "deadline">("");
+  const [bulkValue, setBulkValue] = useState("");
+  const [bulkMsg, setBulkMsg] = useState("");
 
   const load = () => api.tasks().then(setTasks).catch((e) => setError(e.message));
   useEffect(() => {
@@ -41,18 +56,52 @@ export default function TasksPage() {
     api.groups().then(setGroups).catch(() => {});
   }, []);
 
-  const open = (t: Task | "new") => {
+  const dirty = selected !== null && snapshot(form, rows) !== saved;
+  const shown = useMemo(
+    () => applyFilter(tasks.map((t) => ({ ...t, activity: t.stats?.students ?? 0 })), filter),
+    [tasks, filter]);
+
+  const open = (t: Task | "new" | TaskInput, force = false) => {
+    if (!force && dirty && !confirm("Есть несохранённые изменения. Перейти без сохранения?")) return;
     setError("");
     setMsg("");
     setReference("");
-    if (t === "new") {
+    if (t === "new" || !("id" in t)) {
+      // "new", or a copy of an existing task: a new task prefilled with that content
+      const base = t === "new" ? EMPTY : t;
       setSelected("new");
-      setForm(EMPTY);
-      setRows(toRows(EMPTY.tests));
+      setForm(base);
+      setRows(toRows(base.tests));
+      setSaved(t === "new" ? snapshot(base, toRows(base.tests)) : "");
     } else {
       setSelected(t.id);
-      setForm({ ...t, published: !!t.published });
+      setForm(toInput(t));
       setRows(toRows(t.tests));
+      setSaved(snapshot(toInput(t), toRows(t.tests)));
+    }
+  };
+
+  const duplicate = () => {
+    const copy = { ...form, tests: parsed.error ? form.tests : parsed.tests, title: `${form.title} (копия)`, published: false };
+    open(copy, true);
+    setMsg("Это копия: измените что нужно и сохраните — исходное задание не изменится.");
+  };
+
+  const togglePick = (id: number) => setPicked((s) => {
+    const n = new Set(s);
+    if (n.has(id)) n.delete(id); else n.add(id);
+    return n;
+  });
+  const allShownPicked = shown.length > 0 && shown.every((t) => picked.has(t.id));
+  const bulk = async (change: Omit<TaskBulk, "ids">, label: string) => {
+    setBulkMsg("");
+    try {
+      const r = await api.bulkTasks({ ids: [...picked], ...change });
+      await load();
+      setBulkForm("");
+      setBulkMsg(`${label}: ${r.updated} задан.`);
+    } catch (e) {
+      setBulkMsg((e as Error).message);
     }
   };
 
@@ -103,7 +152,7 @@ export default function TasksPage() {
       const body = { ...form, tests: parsed.tests, group_name: form.group_name || null };
       const saved = selected === "new" ? await api.createTask(body) : await api.updateTask(selected as number, body);
       await load();
-      open(saved);
+      open(saved, true);
       setMsg("Сохранено.");
     } catch (e) {
       setError((e as Error).message);
@@ -118,6 +167,7 @@ export default function TasksPage() {
       await api.deleteTask(selected);
       await load();
       setSelected(null);
+      setPicked((s) => { const n = new Set(s); n.delete(selected); return n; });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -125,22 +175,89 @@ export default function TasksPage() {
 
   return (
     <div className="split">
-      <aside className="panel">
+      <aside className="panel tasks-aside">
         <div className="panel-head">
-          <h3>Задания</h3>
-          <button className="btn primary" onClick={() => open("new")}>+ Новое</button>
-        </div>
-        <div className="task-list vertical">
-          {tasks.map((t) => (
-            <button key={t.id} className={`task-item ${selected === t.id ? "active" : ""}`} onClick={() => open(t)}>
-              <div className="t">{t.title}</div>
-              <div className="muted small">
-                <Difficulty level={t.difficulty} /> {t.topic} · {t.group_name ?? "все группы"}
-                {t.deadline && <> · до {fmtDate(t.deadline)}</>}
-              </div>
-              {!t.published && <span className="chip gray small">черновик</span>}
+          <h3>Задания <span className="muted small">{shown.length === tasks.length ? tasks.length : `${shown.length} из ${tasks.length}`}</span></h3>
+          <div className="row">
+            <button className={`btn ${picking ? "active-toggle" : ""}`} aria-pressed={picking}
+              onClick={() => { setPicking(!picking); setPicked(new Set()); setBulkForm(""); setBulkMsg(""); }}>
+              {picking ? "Готово" : "Выбрать"}
             </button>
-          ))}
+            <button className="btn primary" onClick={() => open("new")}>+ Новое</button>
+          </div>
+        </div>
+        <TaskFilterBar value={filter} onChange={setFilter} tasks={tasks} groups={groups.map((g) => g.group_name)}
+          controls={["topic", "status", "group", "deadline", "activity", "sort"]} />
+
+        {picking && (
+          <div className="bulk-bar">
+            <label className="row small">
+              <input type="checkbox" checked={allShownPicked}
+                onChange={() => setPicked(allShownPicked ? new Set() : new Set(shown.map((t) => t.id)))} />
+              {picked.size ? `Выбрано: ${picked.size}` : "Выбрать все показанные"}
+            </label>
+            {picked.size > 0 && (
+              <>
+                <div className="row">
+                  <button className="btn small" onClick={() => bulk({ published: true }, "Опубликовано")}>Опубликовать</button>
+                  <button className="btn small" onClick={() => bulk({ published: false }, "Снято с публикации")}>В черновики</button>
+                  <select className="small" value="" aria-label="Сложность выбранных"
+                    onChange={(e) => e.target.value && bulk({ difficulty: Number(e.target.value) }, "Сложность изменена")}>
+                    <option value="">Сложность…</option>
+                    {[1, 2, 3].map((n) => <option key={n} value={n}>{DIFFICULTY[n]}</option>)}
+                  </select>
+                  <button className="btn small" onClick={() => { setBulkForm(bulkForm === "group" ? "" : "group"); setBulkValue(""); }}>Группа…</button>
+                  <button className="btn small" onClick={() => { setBulkForm(bulkForm === "deadline" ? "" : "deadline"); setBulkValue(""); }}>Срок…</button>
+                </div>
+                {bulkForm === "group" && (
+                  <div className="row">
+                    <input type="text" list="groups-list-bulk" placeholder="пусто — для всех групп" value={bulkValue}
+                      onChange={(e) => setBulkValue(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+                    <button className="btn small primary" onClick={() => bulk({ group_name: bulkValue.trim() || null }, "Группа назначена")}>Применить</button>
+                    <datalist id="groups-list-bulk">{groups.map((g) => <option key={g.group_name} value={g.group_name} />)}</datalist>
+                  </div>
+                )}
+                {bulkForm === "deadline" && (
+                  <div className="row">
+                    <input type="datetime-local" value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+                    <button className="btn small primary" disabled={!bulkValue}
+                      onClick={() => bulk({ deadline: new Date(bulkValue).toISOString() }, "Срок назначен")}>Применить</button>
+                    <button className="btn small" onClick={() => bulk({ deadline: null }, "Срок убран")}>Убрать срок</button>
+                  </div>
+                )}
+              </>
+            )}
+            {bulkMsg && <div className="small muted">{bulkMsg}</div>}
+          </div>
+        )}
+
+        <div className="task-list vertical scrollable tall">
+          {shown.length === 0 && <div className="muted small">Нет заданий под эти фильтры.</div>}
+          {shown.map((t) => {
+            const past = t.deadline && toDate(t.deadline).getTime() < Date.now();
+            return (
+              <div key={t.id} className={`task-row ${picking ? "picking" : ""}`}>
+                {picking && (
+                  <input type="checkbox" checked={picked.has(t.id)} onChange={() => togglePick(t.id)} aria-label={`Выбрать «${t.title}»`} />
+                )}
+                <button className={`task-item ${selected === t.id ? "active" : ""}`}
+                  onClick={() => (picking ? togglePick(t.id) : open(t))}>
+                  <div className="t">
+                    {t.title}
+                    {!t.published && <span className="chip gray small" style={{ marginLeft: 6 }}>черновик</span>}
+                  </div>
+                  <div className="muted small">
+                    <Difficulty level={t.difficulty} /> {t.topic} · {t.group_name ?? "все группы"}
+                    {t.deadline && <> · <span className={past ? "fail" : ""}>до {fmtDate(t.deadline)}</span></>}
+                  </div>
+                  <div className="muted small">
+                    {t.stats?.students ? <>решали {t.stats.students} · ср. {t.stats.mean ?? "—"}</> : "ещё никто не решал"}
+                    {t.max_attempts && <> · попыток {t.max_attempts}</>}
+                  </div>
+                </button>
+              </div>
+            );
+          })}
         </div>
       </aside>
 
@@ -150,8 +267,12 @@ export default function TasksPage() {
         ) : (
           <div className="panel form-grid">
             <div className="panel-head">
-              <h2>{selected === "new" ? "Новое задание" : form.title || "Задание"}</h2>
+              <h2>
+                {selected === "new" ? "Новое задание" : form.title || "Задание"}
+                {dirty && <span className="chip medium small" style={{ marginLeft: 8, verticalAlign: "middle" }}>не сохранено</span>}
+              </h2>
               <div className="row">
+                {typeof selected === "number" && <button className="btn" onClick={duplicate}>Копия</button>}
                 <label className="row small"><input type="checkbox" checked={form.published} onChange={(e) => set("published", e.target.checked)} /> Опубликовано</label>
                 {typeof selected === "number" && <button className="btn danger" onClick={remove}>Удалить</button>}
                 <button className="btn primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Сохранение…" : "Сохранить"}</button>

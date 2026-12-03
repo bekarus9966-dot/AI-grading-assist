@@ -3,6 +3,7 @@ import CodeMirror from "@uiw/react-codemirror";
 import { python } from "@codemirror/lang-python";
 import { keymap } from "@codemirror/view";
 import Difficulty from "../components/Difficulty";
+import { applyFilter, TaskFilterBar, useStoredFilter } from "../components/TaskFilters";
 import { api, DIFFICULTY, fmt, fmtDate, toDate, type Hint, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
 import { isLowMemoryDevice, pyRunner, type RunResult } from "../pyRunner";
 import ReviewCard from "../components/ReviewCard";
@@ -50,7 +51,11 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
 
   const task = useMemo(() => tasks.find((t) => t.id === taskId) ?? null, [tasks, taskId]);
   /** Suggested tasks first (students), then by difficulty as the API returns them. */
-  const orderedTasks = useMemo(() => [...tasks.filter((t) => t.recommended), ...tasks.filter((t) => !t.recommended)], [tasks]);
+  const [filter, setFilter] = useStoredFilter("practicum-filter");
+  const orderedTasks = useMemo(() => {
+    const shown = applyFilter(tasks, filter);
+    return [...shown.filter((t) => t.recommended), ...shown.filter((t) => !t.recommended)];
+  }, [tasks, filter]);
 
   useEffect(() => {
     if (!task || !studentId) return;
@@ -174,7 +179,10 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
             <div className="muted small">{me.email}</div>
           </div>
         )}
-        <h4>Задания</h4>
+        <h4>Задания <span className="muted">{orderedTasks.length === tasks.length ? tasks.length : `${orderedTasks.length} из ${tasks.length}`}</span></h4>
+        <div style={{ marginTop: 8 }}>
+          <TaskFilterBar value={filter} onChange={setFilter} tasks={tasks} controls={["topic"]} />
+        </div>
         {!isTeacher && tasks.some((t) => t.recommended) && (
           <div className="muted small" style={{ marginTop: 4 }}>★ — подобрано под ваш уровень</div>
         )}

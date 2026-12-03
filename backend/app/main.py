@@ -72,7 +72,17 @@ def list_tasks(user: CurrentUser = Depends(current_user)):
     with session() as db:
         tasks = [row_to_dict(r) for r in db.all("SELECT * FROM tasks ORDER BY difficulty, id")]
         if user.is_teacher:
-            return tasks
+            # Usage at a glance for the task list: attempts, students who tried, mean of their latest score.
+            stats = {r["task_id"]: r for r in db.all(
+                "SELECT s.task_id, COUNT(*) AS attempts, COUNT(DISTINCT s.student_id) AS students FROM submissions s GROUP BY s.task_id")}
+            means = {r["task_id"]: r["mean"] for r in db.all(
+                "SELECT s.task_id, AVG(r.score) AS mean FROM submissions s "
+                "JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews WHERE submission_id = s.id) "
+                "WHERE s.id IN (SELECT MAX(id) FROM submissions GROUP BY student_id, task_id) GROUP BY s.task_id")}
+            return [{**t, "stats": {"attempts": stats.get(t["id"], {}).get("attempts", 0),
+                                    "students": stats.get(t["id"], {}).get("students", 0),
+                                    "mean": round(float(means[t["id"]]), 1) if means.get(t["id"]) is not None else None}}
+                    for t in tasks]
         group = student_group(db, user.student_id)
         # Adaptive: mark the tasks picked for this student's level (see adaptive.py).
         picks = {x["task_id"]: x["reason"] for x in adaptive.for_student(db, user.student_id)["next"]} if user.student_id else {}

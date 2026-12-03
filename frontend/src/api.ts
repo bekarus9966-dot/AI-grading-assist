@@ -9,8 +9,15 @@ export interface Task {
   difficulty: number;
   /** Student task list only: why the adaptive picker suggests this task, or null. */
   recommended?: string | null;
+  /** Teacher task list only: attempts, students who tried, mean of their latest score. */
+  stats?: { attempts: number; students: number; mean: number | null };
 }
-export type TaskInput = Omit<Task, "id" | "max_score" | "published" | "recommended"> & { published: boolean };
+/** Bulk change: only the fields present are changed; null clears deadline / group / attempt limit. */
+export interface TaskBulk {
+  ids: number[]; published?: boolean; difficulty?: number;
+  group_name?: string | null; deadline?: string | null; max_attempts?: number | null;
+}
+export type TaskInput = Omit<Task, "id" | "max_score" | "published" | "recommended" | "stats"> & { published: boolean };
 export const DIFFICULTY: Record<number, string> = { 1: "Базовый", 2: "Средний", 3: "Продвинутый" };
 export interface Student { id: number; name: string; group_name: string }
 export interface TestResult { args: unknown[]; expected: unknown; actual: unknown; passed: boolean; error: string | null; kind: string }
@@ -78,7 +85,7 @@ export interface GradeCell {
 }
 export interface GradeSummary { assigned: number; done: number; mean: number | null; late: number; missing: number }
 export interface Gradebook {
-  tasks: Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts" | "group_name" | "difficulty">[];
+  tasks: (Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts" | "group_name" | "difficulty"> & { activity: number })[];
   rows: { student: Student; cells: Record<string, GradeCell>; summary: GradeSummary; level: { level: number; label: string; reason: string } }[];
   hint_penalty: number;
 }
@@ -143,6 +150,8 @@ export const api = {
     post<{ submission_id: number; tests_passed: number; tests_total: number; review: Review; attempts_used: number; late: boolean }>("/api/submissions", body),
   createTask: (t: TaskInput) => post<Task>("/api/tasks", t),
   updateTask: (id: number, t: TaskInput) => put<Task>(`/api/tasks/${id}`, t),
+  bulkTasks: (body: TaskBulk) =>
+    request<{ updated: number }>("/api/tasks/bulk", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   deleteTask: (id: number) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: "DELETE" }),
   groups: () => request<Group[]>("/api/groups"),
   updateStudent: (id: number, patch: { name?: string; group_name?: string }) =>
@@ -157,8 +166,8 @@ export const api = {
   gradebook: (group?: string) => request<Gradebook>(`/api/gradebook?${qs({ group })}`),
   setGrade: (body: { student_id: number; task_id: number; score: number | null; comment: string }) => put<{ ok: boolean }>("/api/grades", body),
   /** Downloads the gradebook through the authorised API and hands the file to the browser. */
-  exportGradebook: async (format: "xlsx" | "csv", group?: string) => {
-    const res = await send(`/api/gradebook/export?${qs({ format, group })}`);
+  exportGradebook: async (format: "xlsx" | "csv", group?: string, taskIds?: number[]) => {
+    const res = await send(`/api/gradebook/export?${qs({ format, group, tasks: taskIds?.join(",") })}`);
     const cd = res.headers.get("Content-Disposition") ?? "";
     const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(cd)?.[1] ?? `gradebook.${format}`);
     const url = URL.createObjectURL(await res.blob());

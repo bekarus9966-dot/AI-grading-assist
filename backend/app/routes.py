@@ -119,6 +119,36 @@ def update_task(task_id: int, body: TaskIn, _: CurrentUser = Depends(require_tea
         return row_to_dict(db.one("SELECT * FROM tasks WHERE id = :id", id=task_id))
 
 
+class TaskBulk(BaseModel):
+    """Only the fields that are sent are changed; deadline/group/max_attempts may be sent as null to clear them."""
+    ids: list[int] = Field(min_length=1, max_length=500)
+    published: bool | None = None
+    difficulty: int | None = Field(default=None, ge=1, le=3)
+    group_name: str | None = Field(default=None, max_length=40)
+    deadline: str | None = None
+    max_attempts: int | None = Field(default=None, ge=1, le=1000)
+
+    _deadline = field_validator("deadline")(TaskIn._deadline.__func__)
+    _group = field_validator("group_name")(TaskIn._group.__func__)
+
+
+@router.patch("/tasks/bulk")
+def bulk_update_tasks(body: TaskBulk, _: CurrentUser = Depends(require_teacher)):
+    sent = body.model_fields_set - {"ids"}
+    if not sent:
+        raise HTTPException(400, "Не выбрано, что изменить")
+    if "published" in sent and body.published is None or "difficulty" in sent and body.difficulty is None:
+        raise HTTPException(400, "Публикацию и сложность нельзя сбросить")
+    values = {k: getattr(body, k) for k in sent}
+    if "published" in values:
+        values["published"] = 1 if values["published"] else 0
+    sets = ", ".join(f"{k} = :{k}" for k in values)  # keys come from the model, not from the client
+    with session() as db:
+        for tid in body.ids:
+            db.run(f"UPDATE tasks SET {sets} WHERE id = :id", {**values, "id": tid})
+    return {"updated": len(body.ids), "fields": sorted(values)}
+
+
 @router.delete("/tasks/{task_id}")
 def delete_task(task_id: int, _: CurrentUser = Depends(require_teacher)):
     with session() as db:
@@ -222,9 +252,14 @@ def _export_rows(book: dict) -> list[list]:
 
 
 @router.get("/gradebook/export")
-def export_gradebook(format: str = "xlsx", group: str | None = None, _: CurrentUser = Depends(require_teacher)):
+def export_gradebook(format: str = "xlsx", group: str | None = None, tasks: str | None = None,
+                     _: CurrentUser = Depends(require_teacher)):
+    """tasks: optional comma-separated ids — export exactly the columns shown on the page."""
     with session() as db:
         book = grading.gradebook(db, group or None)
+    if tasks:
+        wanted = {int(x) for x in tasks.split(",") if x.strip().isdigit()}
+        book["tasks"] = [t for t in book["tasks"] if t["id"] in wanted]
     rows = _export_rows(book)
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     name = f"vedomost-{group or 'all'}-{stamp}"

@@ -122,10 +122,13 @@ def gradebook(db: DB, group: str | None = None) -> dict:
         lvl = assess([(tasks_by_id[k], c) for k, c in cells.items()])
         rows.append({"student": st, "cells": {str(k): v for k, v in cells.items()}, "summary": student_summary(list(cells.values())),
                      "level": {k: lvl[k] for k in ("level", "label", "reason")}})
-    # Columns: tasks someone has worked on, was graded on, or that have a deadline — not the whole task bank.
-    active = {tid for (_, tid), c in data["cells"].items() if c["attempts"] or c["override"] is not None}
-    shown = [t for t in data["tasks"]
-             if any((st["id"], t["id"]) in data["cells"] for st in data["students"])
-             and (t["id"] in active or t.get("deadline"))]
-    tasks = [{k: t[k] for k in ("id", "title", "topic", "deadline", "max_attempts", "group_name", "difficulty")} for t in shown]
+    # Every task assigned to someone in the view; "activity" (students who submitted or were graded by hand)
+    # lets the page narrow the columns without hiding tasks the teacher wants to grade.
+    activity: dict[int, int] = {}
+    for (_, tid), c in data["cells"].items():
+        if c["attempts"] or c["override"] is not None:
+            activity[tid] = activity.get(tid, 0) + 1
+    shown = [t for t in data["tasks"] if any((st["id"], t["id"]) in data["cells"] for st in data["students"])]
+    tasks = [{**{k: t[k] for k in ("id", "title", "topic", "deadline", "max_attempts", "group_name", "difficulty")},
+              "activity": activity.get(t["id"], 0)} for t in shown]
     return {"tasks": tasks, "rows": rows, "hint_penalty": HINT_PENALTY}

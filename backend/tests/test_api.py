@@ -133,3 +133,36 @@ def test_similarity_flags_renamed_copy(client):
     assert r["compared"] == 3
     names = [{p["a"]["student_name"], p["b"]["student_name"]} for p in r["pairs"]]
     assert {"Автор", "Копия"} in names and all("Сам" not in n for n in names)
+
+
+def test_bulk_task_update_and_teacher_stats(client):
+    a = client.post("/api/tasks", json={**NEW_TASK, "title": "Пакет A"}).json()
+    b = client.post("/api/tasks", json={**NEW_TASK, "title": "Пакет B", "group_name": "ГР-9"}).json()
+    r = client.patch("/api/tasks/bulk", json={"ids": [a["id"], b["id"]], "published": False, "difficulty": 3,
+                                              "deadline": "2030-05-01T12:00:00+03:00", "group_name": None})
+    assert r.status_code == 200 and r.json()["updated"] == 2
+    tasks = {t["id"]: t for t in client.get("/api/tasks").json()}
+    for tid in (a["id"], b["id"]):
+        t = tasks[tid]
+        assert t["published"] == 0 and t["difficulty"] == 3 and t["deadline"] == "2030-05-01T09:00:00Z" and t["group_name"] is None
+        assert t["stats"] == {"attempts": 0, "students": 0, "mean": None}
+    # untouched fields stay; nothing to change is an error
+    client.patch("/api/tasks/bulk", json={"ids": [a["id"]], "published": True})
+    assert {t["id"]: t for t in client.get("/api/tasks").json()}[a["id"]]["difficulty"] == 3
+    assert client.patch("/api/tasks/bulk", json={"ids": [a["id"]]}).status_code == 400
+    assert client.patch("/api/tasks/bulk", json={"ids": [a["id"]], "difficulty": None}).status_code == 400
+
+
+def test_gradebook_lists_tasks_without_submissions_for_manual_grades(client):
+    t = client.post("/api/tasks", json={**NEW_TASK, "title": "Без попыток"}).json()
+    book = client.get("/api/gradebook").json()
+    col = next(c for c in book["tasks"] if c["id"] == t["id"])
+    assert col["activity"] == 0
+    sid = book["rows"][0]["student"]["id"]
+    client.put("/api/grades", json={"student_id": sid, "task_id": t["id"], "score": 80, "comment": "устно"})
+    book = client.get("/api/gradebook").json()
+    assert next(c for c in book["tasks"] if c["id"] == t["id"])["activity"] == 1
+    assert book["rows"][0]["cells"][str(t["id"])]["final"] == 80
+    csv_text = client.get(f"/api/gradebook/export?format=csv&tasks={t['id']}").content.decode("utf-8-sig")
+    header = csv_text.splitlines()[0].split(";")
+    assert header[:3] == ["Студент", "Группа", "Без попыток"] and header[3] == "Сдано"

@@ -3,6 +3,7 @@ import { api, fmtDate, LEVEL_COLOR, scoreLevel, type GradeCell, type Gradebook, 
 import ProgressView from "./Progress";
 import Difficulty from "../components/Difficulty";
 import ImportStudents from "../components/ImportStudents";
+import { applyFilter, TaskFilterBar, useStoredFilter } from "../components/TaskFilters";
 
 type Tab = "grades" | "similarity";
 
@@ -40,13 +41,15 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
   const [edit, setEdit] = useState<{ student: Student; taskId: number } | null>(null);
   const [profile, setProfile] = useState<Student | null>(null);
   const [importing, setImporting] = useState(false);
+  const [filter, setFilter] = useStoredFilter("gradebook-columns");
 
   const load = () => api.gradebook(group || undefined).then(setBook).catch((e) => setError(e.message));
   useEffect(() => { load(); }, [group]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const download = async (format: "xlsx" | "csv") => {
     try {
-      await api.exportGradebook(format, group || undefined);
+      // Export exactly the columns on screen (all of them when nothing is filtered).
+      await api.exportGradebook(format, group || undefined, cols.length === book?.tasks.length ? undefined : cols.map((t) => t.id));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -59,6 +62,8 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
     await load();
     onGroupsChange(await api.groups());
   };
+
+  const cols = book ? applyFilter(book.tasks, filter) : [];
 
   if (error) return <div className="notice error">{error}</div>;
   if (!book) return <div className="panel muted">Загрузка журнала…</div>;
@@ -81,6 +86,11 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
             <button className="btn" onClick={() => download("csv")}>⬇ CSV</button>
           </div>
         </div>
+        <TaskFilterBar inline value={filter} onChange={setFilter} tasks={book.tasks} activityLabel="сдавал"
+          controls={["topic", "deadline", "activity", "sort"]} />
+        <div className="muted small" style={{ marginBottom: 6 }}>
+          Столбцов: {cols.length} из {book.tasks.length}. Оценку можно поставить по любому заданию, даже если студент его не сдавал.
+        </div>
         <div className="legend-inline" style={{ marginBottom: 8 }}>
           <span><i style={{ background: LEVEL_COLOR.high }} />≥ 70</span>
           <span><i style={{ background: LEVEL_COLOR.medium }} />40–69</span>
@@ -93,9 +103,9 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
               <thead>
                 <tr>
                   <th className="sticky-col">Студент</th>
-                  {book.tasks.map((t) => (
-                    <th key={t.id} className="num" title={t.title}>
-                      <div className="th-task">{t.title}</div>
+                  {cols.map((t) => (
+                    <th key={t.id} className="num" title={`${t.title} · ${t.topic}`}>
+                      <div className="th-task"><Difficulty level={t.difficulty} /> {t.title}</div>
                       {t.deadline && <div className="muted small">до {fmtDate(t.deadline)}</div>}
                     </th>
                   ))}
@@ -109,7 +119,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
                       <button className="link" onClick={() => setProfile(r.student)}>{r.student.name}</button>
                       <div><button className="link muted small" title="Изменить группу" onClick={() => changeGroup(r.student)}>{r.student.group_name} ✎</button></div>
                     </td>
-                    {book.tasks.map((t) => {
+                    {cols.map((t) => {
                       const c = r.cells[String(t.id)];
                       return (
                         <td key={t.id} className="num">
