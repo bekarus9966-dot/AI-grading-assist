@@ -2,6 +2,8 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
+  // "/" locally and on Netlify; "/<repo>/" on GitHub Pages (set by the Pages workflow).
+  base: process.env.VITE_BASE || "/",
   plugins: [react()],
   server: {
     port: 5173,

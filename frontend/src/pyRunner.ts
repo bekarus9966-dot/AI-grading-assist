@@ -49,7 +49,7 @@ class PyRunner {
 
   private spawn() {
     this.setStatus("loading");
-    this.worker = new Worker("/pyodide-worker.js");
+    this.worker = new Worker(`${import.meta.env.BASE_URL}pyodide-worker.js`); // the site may live under a subpath (GitHub Pages)
     const worker = this.worker;
     this.ready = new Promise<void>((resolve, reject) => {
       worker.onmessage = (ev) => {

@@ -24,7 +24,7 @@ export default function Login() {
       } else {
         const { data, error } = await supabase.auth.signUp({
           email, password,
-          options: { data: { full_name: fullName.trim(), group: group.trim() }, emailRedirectTo: window.location.origin },
+          options: { data: { full_name: fullName.trim(), group: group.trim() }, emailRedirectTo: window.location.origin + import.meta.env.BASE_URL },
         });
         if (error) throw error;
         if (!data.session) setInfo("Мы отправили письмо для подтверждения. Перейдите по ссылке из письма и войдите.");
