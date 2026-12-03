@@ -103,3 +103,55 @@ def test_gemini_skips_models_on_cooldown(monkeypatch):
     assert llm._gemini_order() == ["a", "b", "c"]
     llm._cool("a", 60)
     assert llm._gemini_order() == ["b", "c", "a"]  # the cooling model is still a last resort
+
+
+def _fake_gemini(monkeypatch, script):
+    """script(model, config) -> response text or raises; returns the call log."""
+    from types import SimpleNamespace
+
+    from app import llm
+    calls = []
+
+    def generate_content(model, contents, config):
+        calls.append((model, str(config.thinking_config.thinking_level.value).lower() if config.thinking_config else None))
+        return SimpleNamespace(text=script(model, config, len(calls)))
+
+    monkeypatch.setattr(llm, "_clients", {"gemini": SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))})
+    monkeypatch.setattr(llm, "GEMINI_MODEL", "a")
+    monkeypatch.setattr(llm, "GEMINI_FALLBACKS", ["b"])
+    monkeypatch.setattr(llm, "GEMINI_THINKING", "minimal")
+    monkeypatch.setattr(llm, "_skip_until", {})
+    monkeypatch.setattr(llm, "_no_thinking", set())
+    monkeypatch.setattr(llm, "RETRY_PAUSE_S", 0)
+    return calls
+
+
+def _api_error(code, message):
+    from google.genai import errors
+    return errors.APIError(code, {"error": {"code": code, "message": message, "status": "X"}})
+
+
+def test_gemini_retries_without_unsupported_thinking_level(monkeypatch):
+    from app import llm
+
+    def script(model, config, n):
+        if config.thinking_config:
+            raise _api_error(400, "Thinking level MINIMAL is not supported for this model.")
+        return '{"ok": true}'
+    calls = _fake_gemini(monkeypatch, script)
+    assert llm._gemini("s", "u", {"type": "object"}, "low") == ({"ok": True}, "a")
+    assert calls == [("a", "minimal"), ("a", None)]
+    llm._gemini("s", "u", {"type": "object"}, "low")
+    assert calls[-1] == ("a", None)  # remembered: no second rejected request
+
+
+def test_gemini_tries_again_after_everything_is_overloaded(monkeypatch):
+    from app import llm
+
+    def script(model, config, n):
+        if n <= 2:
+            raise _api_error(503, "The model is overloaded.")
+        return '{"ok": 1}'
+    calls = _fake_gemini(monkeypatch, script)
+    data, model = llm._gemini("s", "u", {"type": "object"}, "low")
+    assert data == {"ok": 1} and len(calls) == 3
