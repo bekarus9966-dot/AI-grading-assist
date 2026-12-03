@@ -9,10 +9,28 @@
 [build.environment]
   NODE_VERSION = "22"
 
+# A missing hashed asset (from an older release) must be a real 404, not index.html served as JavaScript:
+# the app then reloads itself onto the new release. Existing files are served before any rule applies.
+[[redirects]]
+  from = "/assets/*"
+  to = "/404"
+  status = 404
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
+
+# index.html is never cached, so every visit picks up the latest release; hashed assets are cached for a year.
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
 
 [[headers]]
   for = "/assets/*"

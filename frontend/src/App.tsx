@@ -5,13 +5,32 @@ import { pyRunner } from "./pyRunner";
 import { supabase } from "./supabase";
 import Login from "./pages/Login";
 
+/**
+ * After a new release the old chunk files are gone from Netlify. A tab opened before the release still asks for them,
+ * so the first failed chunk load reloads the page once to pick up the new version instead of showing a blank screen.
+ */
+const RELOAD_FLAG = "reloaded-for-new-version";
+function lazyPage<T extends React.ComponentType<any>>(load: () => Promise<{ default: T }>) { // eslint-disable-line @typescript-eslint/no-explicit-any
+  return lazy(() => load().then((m) => {
+    sessionStorage.removeItem(RELOAD_FLAG);
+    return m;
+  }, (err) => {
+    if (!sessionStorage.getItem(RELOAD_FLAG)) {
+      sessionStorage.setItem(RELOAD_FLAG, "1");
+      location.reload();
+      return new Promise<{ default: T }>(() => {}); // the page is reloading
+    }
+    throw err;
+  }));
+}
+
 // Each section is its own chunk: a student never downloads the charts and editors of the teacher pages.
-const Practicum = lazy(() => import("./pages/Practicum"));
-const TasksPage = lazy(() => import("./pages/Tasks"));
-const GradebookPage = lazy(() => import("./pages/Gradebook"));
-const ProgressView = lazy(() => import("./pages/Progress"));
-const DataSources = lazy(() => import("./pages/DataSources"));
-const AnalyticsPage = lazy(() => import("./pages/Analytics"));
+const Practicum = lazyPage(() => import("./pages/Practicum"));
+const TasksPage = lazyPage(() => import("./pages/Tasks"));
+const GradebookPage = lazyPage(() => import("./pages/Gradebook"));
+const ProgressView = lazyPage(() => import("./pages/Progress"));
+const DataSources = lazyPage(() => import("./pages/DataSources"));
+const AnalyticsPage = lazyPage(() => import("./pages/Analytics"));
 
 type Page = "practicum" | "progress" | "tasks" | "gradebook" | "data" | "analytics";
 type Audience = "all" | "teacher" | "student";
