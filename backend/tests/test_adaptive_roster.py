@@ -93,3 +93,13 @@ def test_import_xlsx_with_split_name_columns(client):
                     data={"group": "ИМ-X"}).json()
     assert r["rows"][0]["name"] == "Сидорова Анна Петровна" and r["rows"][0]["email"] == "anna@uni.test"
     assert r["counts"]["create"] == 1
+
+
+def test_gemini_skips_models_on_cooldown(monkeypatch):
+    from app import llm
+    monkeypatch.setattr(llm, "GEMINI_MODEL", "a")
+    monkeypatch.setattr(llm, "GEMINI_FALLBACKS", ["b", "c"])
+    monkeypatch.setattr(llm, "_skip_until", {})
+    assert llm._gemini_order() == ["a", "b", "c"]
+    llm._cool("a", 60)
+    assert llm._gemini_order() == ["b", "c", "a"]  # the cooling model is still a last resort
