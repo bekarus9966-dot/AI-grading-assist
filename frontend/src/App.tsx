@@ -2,8 +2,8 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { api, type AnalysisQuery, type Health, type Me } from "./api";
 import { pyRunner } from "./pyRunner";
-import { supabase } from "./supabase";
-import Login from "./pages/Login";
+import { openedFromRecovery, supabase } from "./supabase";
+import Login, { SetPassword } from "./pages/Login";
 
 /**
  * After a new release the old chunk files are gone from Netlify. A tab opened before the release still asks for them,
@@ -66,6 +66,7 @@ const pageFromHash = (): Page => {
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(!supabase);
+  const [recovery, setRecovery] = useState(openedFromRecovery);
 
   useEffect(() => {
     if (!supabase) return;
@@ -73,12 +74,17 @@ export default function App() {
       setSession(data.session);
       setAuthReady(true);
     });
-    const { data } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    const { data } = supabase.auth.onAuthStateChange((event, s) => {
+      if (event === "PASSWORD_RECOVERY") setRecovery(true);
+      if (event === "SIGNED_OUT") setRecovery(false);
+      setSession(s);
+    });
     return () => data.subscription.unsubscribe();
   }, []);
 
   if (!authReady) return <div className="login-wrap muted">Загрузка…</div>;
   if (supabase && !session) return <Login />;
+  if (supabase && recovery) return <SetPassword onDone={() => setRecovery(false)} />;
   return <Shell key={session?.user.id ?? "local"} />;
 }
 
