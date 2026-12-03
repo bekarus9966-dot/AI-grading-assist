@@ -51,8 +51,10 @@ Supabase тоже не уходит на паузу). Адрес можно пе
 (**Settings → Secrets and variables → Actions → Variables**). GitHub отключает расписание в репозиториях
 без коммитов 60 дней — тогда включите workflow снова во вкладке **Actions**.
 
-Если сервис создан не через Blueprint из GitHub, Render не деплоит сам: после каждого push нажмите
-**Manual Deploy → Deploy latest commit**. Новые таблицы и столбцы бэкенд создаёт сам при запуске.
+Сервис привязан к GitHub (**Settings → Build & Deploy**: репозиторий, ветка `main`, Root Directory `backend`,
+Auto-Deploy **On Commit**): после push в `main` Render пересобирает бэкенд сам. Пересборка запускается только
+при изменениях внутри `backend/` — правки фронтенда и документации её не вызывают. Если автодеплой выключен,
+нажмите **Manual Deploy → Deploy latest commit**. Новые таблицы и столбцы бэкенд создаёт сам при запуске.
 
 ## 3. Netlify — интерфейс
 
