@@ -69,8 +69,12 @@ def _sync_user(claims: dict) -> CurrentUser:
         if user is None:
             student_id = None
             if role == "student":
-                student_id = db.insert("INSERT INTO students(name, group_name) VALUES (:n, :g)",
-                                       n=name, g=(meta.get("group") or "Без группы").strip()[:40])
+                # A teacher may have imported this student already: take over that record (name, group, history).
+                pre = db.one("SELECT s.id FROM students s WHERE lower(s.email) = :e AND NOT EXISTS "
+                             "(SELECT 1 FROM users u WHERE u.student_id = s.id) ORDER BY s.id", e=email) if email else None
+                student_id = pre["id"] if pre else db.insert(
+                    "INSERT INTO students(name, group_name, email) VALUES (:n, :g, :e)",
+                    n=name, g=(meta.get("group") or "Без группы").strip()[:40], e=email or None)
             db.run("INSERT INTO users(id, email, role, student_id) VALUES (:id, :e, :r, :s) ON CONFLICT (id) DO NOTHING",
                    {"id": uid, "e": email, "r": role, "s": student_id})
             user = db.one("SELECT * FROM users WHERE id = :id", id=uid)

@@ -38,7 +38,7 @@ main { padding: 20px 24px 48px; max-width: 1500px; margin: 0 auto; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .panel + .panel { margin-top: 16px; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
-.grid { display: grid; gap: 16px; }
+.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
 .cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -73,6 +73,15 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; 
 .task-item { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 10px 12px; cursor: pointer; }
 .task-item.active { border-color: var(--accent); background: var(--accent-soft); }
 .task-item .t { font-weight: 600; }
+.task-list.scrollable { max-height: 560px; overflow-y: auto; padding-right: 2px; }
+.task-item.recommended { border-color: color-mix(in srgb, var(--medium) 55%, var(--line)); }
+.task-item.recommended.active { border-color: var(--accent); }
+.task-item .star { color: var(--medium); }
+.rec-reason { color: #8a5a00; margin-top: 2px; }
+.difficulty { display: inline-flex; gap: 2px; align-items: flex-end; margin-right: 4px; vertical-align: baseline; }
+.difficulty i { display: block; width: 4px; border-radius: 1px; background: #cfd5de; }
+.difficulty i:nth-child(1) { height: 6px; } .difficulty i:nth-child(2) { height: 9px; } .difficulty i:nth-child(3) { height: 12px; }
+.difficulty.d1 i.on { background: var(--high); } .difficulty.d2 i.on { background: var(--medium); } .difficulty.d3 i.on { background: var(--low); }
 .editor-wrap { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .console { background: #0f1520; color: #d7e0ee; font-family: var(--mono); font-size: 12.5px; padding: 12px; border-radius: 8px; min-height: 90px; max-height: 260px; overflow: auto; white-space: pre-wrap; margin: 0; }
 .console .err { color: #ff8b85; }
@@ -270,6 +279,7 @@ input[type="email"], input[type="password"] { border: 1px solid var(--line); bor
 
   /* Practicum */
   .task-list { flex-direction: row; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
+  .task-list.scrollable { max-height: none; overflow-y: visible; }
   .task-item { flex: 0 0 72%; scroll-snap-align: start; }
   .kbd-hint { display: none; }
   .console { max-height: 200px; }
@@ -301,3 +311,15 @@ input[type="email"], input[type="password"] { border: 1px solid var(--line); bor
   textarea, input[type="datetime-local"] { font-size: 16px; }
   .save-state { text-align: left; }
 }
+
+/* Adaptive level card (progress page) */
+.level-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+.level-name { font-size: 20px; font-weight: 700; margin-top: 2px; }
+.level-name .difficulty i { width: 5px; }
+.level-steps { display: flex; gap: 6px; flex-wrap: wrap; }
+.level-step { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 120px; background: #fafbfc; }
+.level-step.current { border-color: var(--accent); background: var(--accent-soft); }
+.next-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.next-tasks li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.nowrap { white-space: nowrap; }
+.modal.import-modal { width: 720px; }

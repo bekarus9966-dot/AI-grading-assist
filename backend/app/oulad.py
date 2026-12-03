@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import os
 import random
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -18,9 +19,12 @@ REQUIRED = ("studentInfo.csv", "assessments.csv", "studentAssessment.csv")
 FINAL_RESULTS = ["Distinction", "Pass", "Fail", "Withdrawn"]
 
 
-def _read(name: str) -> list[dict]:
+def _read(name: str, cols: tuple[str, ...] | None = None) -> list[dict]:
+    """Read a CSV; with cols keep only those columns (interned) — the real tables are ~200k rows."""
     with open(DATA_DIR / name, newline="", encoding="utf-8-sig") as f:
-        return list(csv.DictReader(f))
+        if cols is None:
+            return list(csv.DictReader(f))
+        return [{c: sys.intern(r[c]) for c in cols} for r in csv.DictReader(f)]
 
 
 def _num(v, default=None):
@@ -34,9 +38,10 @@ def _vle_clicks() -> dict[tuple, int]:
     """Aggregate studentVle.csv (≈10M rows) to clicks per (module, presentation, student); cached on disk."""
     cache = DATA_DIR / "_vle_clicks_cache.csv"
     src = DATA_DIR / "studentVle.csv"
-    if not src.exists():
+    if not src.exists() and not cache.exists():
         return {}
-    if not cache.exists() or cache.stat().st_mtime < src.stat().st_mtime:
+    # The 450 MB source is not deployed: the committed cache is used on its own.
+    if src.exists() and (not cache.exists() or cache.stat().st_mtime < src.stat().st_mtime):
         agg: dict[tuple, int] = {}
         with open(src, newline="", encoding="utf-8-sig") as f:
             for r in csv.DictReader(f):
@@ -103,8 +108,10 @@ def _demo() -> dict:
 @lru_cache(maxsize=1)
 def load() -> dict:
     if all((DATA_DIR / f).exists() for f in REQUIRED):
-        data = {"studentInfo": _read("studentInfo.csv"), "assessments": _read("assessments.csv"),
-                "studentAssessment": _read("studentAssessment.csv"), "clicks": _vle_clicks()}
+        data = {"studentInfo": _read("studentInfo.csv", ("code_module", "code_presentation", "id_student", "final_result")),
+                "assessments": _read("assessments.csv"),
+                "studentAssessment": _read("studentAssessment.csv", ("id_assessment", "id_student", "score")),
+                "clicks": _vle_clicks()}
         data["mode"] = "real"
     else:
         data = _demo()

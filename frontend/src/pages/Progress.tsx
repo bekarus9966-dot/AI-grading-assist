@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, fmtDate, LEVEL_COLOR, scoreLevel, type Progress } from "../api";
+import { api, DIFFICULTY, fmtDate, LEVEL_COLOR, scoreLevel, type Progress } from "../api";
+import Difficulty from "../components/Difficulty";
 
 const AXIS = { fontSize: 11, fill: "#687385" };
 const REC_ICON: Record<Progress["recommendations"][number]["kind"], string> = {
@@ -21,6 +22,9 @@ export default function ProgressView({ studentId, embedded = false }: { studentI
   if (!p) return <div className="panel muted">Загрузка…</div>;
 
   const s = p.summary;
+  const L = p.level;
+  // The table lists tasks the student has worked on or that have a deadline, not the whole task bank.
+  const rows = p.tasks.filter(({ task, grade }) => grade.attempts > 0 || grade.override !== null || task.deadline);
   const timeline = p.timeline.map((t, i) => ({ ...t, n: i + 1, label: fmtDate(t.created_at) }));
 
   return (
@@ -41,6 +45,40 @@ export default function ProgressView({ studentId, embedded = false }: { studentI
         <div className="kpi"><div className="v">{s.missing}</div><div className="l">Не сдано в срок</div></div>
       </div>
 
+      <div className="panel level-card">
+        <div className="level-head">
+          <div>
+            <div className="muted small">{embedded ? "Уровень студента" : "Ваш уровень"}</div>
+            <div className="level-name"><Difficulty level={L.level} /> {L.label}</div>
+          </div>
+          <div className="level-steps" aria-label="Результаты по уровням">
+            {[1, 2, 3].map((n) => {
+              const b = L.by_level[String(n)];
+              return (
+                <div key={n} className={`level-step ${n === L.level ? "current" : ""}`}>
+                  <div className="small">{DIFFICULTY[n]}</div>
+                  <div className="muted small">{b.done ? `решено ${b.done}, ср. ${b.mean}` : "пока нет решений"}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <p className="small" style={{ margin: "10px 0 0" }}>{L.reason}{L.to_next && <> {L.to_next}</>}</p>
+        {L.next.length > 0 && (
+          <>
+            <h4 style={{ margin: "14px 0 6px" }}>Подобрано для вас</h4>
+            <ul className="next-tasks">
+              {L.next.map((x) => (
+                <li key={x.task_id}>
+                  <Difficulty level={x.difficulty} /> <b>{x.title}</b> <span className="muted small">· {x.topic} — {x.reason}</span>
+                </li>
+              ))}
+            </ul>
+            {!embedded && <div className="muted small" style={{ marginTop: 6 }}>Эти задания отмечены ★ в «Практикуме».</div>}
+          </>
+        )}
+      </div>
+
       <div className="panel">
         <h3 style={{ marginBottom: 8 }}>Что сделать дальше</h3>
         <ul className="recs">
@@ -52,14 +90,15 @@ export default function ProgressView({ studentId, embedded = false }: { studentI
         <div className="panel">
           <h3>Оценки по заданиям</h3>
           <div className="muted small" style={{ marginBottom: 8 }}>Итог = последняя AI-оценка − {p.hint_penalty} за подсказку, либо оценка преподавателя</div>
-          <table>
+          {rows.length === 0 && <div className="muted small">Пока нет начатых заданий — начните с подобранных выше.</div>}
+          <table hidden={rows.length === 0}>
             <thead><tr><th>Задание</th><th>Срок</th><th className="num">Попытки</th><th className="num">Итог</th></tr></thead>
             <tbody>
-              {p.tasks.map(({ task, grade }) => (
+              {rows.map(({ task, grade }) => (
                 <tr key={task.id}>
                   <td>
                     <div>{task.title}</div>
-                    <div className="muted small">{task.topic}</div>
+                    <div className="muted small"><Difficulty level={task.difficulty} /> {task.topic}</div>
                     {grade.comment && <div className="small teacher-note">Преподаватель: {grade.comment}</div>}
                   </td>
                   <td className="small">

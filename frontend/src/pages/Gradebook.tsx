@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, LEVEL_COLOR, scoreLevel, type GradeCell, type Gradebook, type Group, type Similarity, type Student, type Task } from "../api";
 import ProgressView from "./Progress";
+import Difficulty from "../components/Difficulty";
+import ImportStudents from "../components/ImportStudents";
 
 type Tab = "grades" | "similarity";
 
@@ -37,6 +39,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
   const [error, setError] = useState("");
   const [edit, setEdit] = useState<{ student: Student; taskId: number } | null>(null);
   const [profile, setProfile] = useState<Student | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const load = () => api.gradebook(group || undefined).then(setBook).catch((e) => setError(e.message));
   useEffect(() => { load(); }, [group]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -73,6 +76,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
             </div>
           </div>
           <div className="row">
+            <button className="btn" onClick={() => setImporting(true)}>⬆ Импорт студентов</button>
             <button className="btn" onClick={() => download("xlsx")}>⬇ Excel</button>
             <button className="btn" onClick={() => download("csv")}>⬇ CSV</button>
           </div>
@@ -95,7 +99,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
                       {t.deadline && <div className="muted small">до {fmtDate(t.deadline)}</div>}
                     </th>
                   ))}
-                  <th className="num">Сдано</th><th className="num">Средний</th>
+                  <th className="num">Сдано</th><th className="num">Средний</th><th>Уровень</th>
                 </tr>
               </thead>
               <tbody>
@@ -115,6 +119,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
                     })}
                     <td className="num small">{r.summary.done}/{r.summary.assigned}</td>
                     <td className="num"><b>{r.summary.mean ?? "—"}</b></td>
+                    <td className="small nowrap" title={r.level.reason}><Difficulty level={r.level.level} /> {r.level.label}</td>
                   </tr>
                 ))}
               </tbody>
@@ -126,6 +131,10 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
       {edit && editing && (
         <GradeEditor key={`${edit.student.id}-${edit.taskId}`} student={edit.student} task={book.tasks.find((t) => t.id === edit.taskId)!}
           cell={editing} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />
+      )}
+      {importing && (
+        <ImportStudents defaultGroup={group} onClose={() => setImporting(false)}
+          onDone={async () => { await load(); onGroupsChange(await api.groups()); }} />
       )}
       {profile && (
         <div className="modal-backdrop" onClick={() => setProfile(null)}>

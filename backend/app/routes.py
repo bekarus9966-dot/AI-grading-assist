@@ -8,11 +8,11 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import grading, hints, similarity
+from . import adaptive, grading, hints, roster, similarity
 from .auth import CurrentUser, current_user, require_teacher
 from .db import row_to_dict, session
 from .tags import label
@@ -68,6 +68,7 @@ class TaskIn(BaseModel):
     max_attempts: int | None = Field(default=None, ge=1, le=1000)
     group_name: str | None = Field(default=None, max_length=40)
     published: bool = True
+    difficulty: int = Field(default=1, ge=1, le=3)
 
     @field_validator("deadline")
     @classmethod
@@ -91,7 +92,7 @@ def _task_params(body: TaskIn) -> dict:
         "fn": body.function_name, "starter": body.starter_code or f"def {body.function_name}():\n    pass\n",
         "tests": json.dumps([t.model_dump() for t in body.tests], ensure_ascii=False),
         "deadline": body.deadline, "max_attempts": body.max_attempts, "group_name": body.group_name,
-        "published": 1 if body.published else 0,
+        "published": 1 if body.published else 0, "difficulty": body.difficulty,
     }
 
 
@@ -99,8 +100,8 @@ def _task_params(body: TaskIn) -> dict:
 def create_task(body: TaskIn, _: CurrentUser = Depends(require_teacher)):
     with session() as db:
         tid = db.insert(
-            "INSERT INTO tasks(title, topic, description, function_name, starter_code, tests_json, deadline, max_attempts, group_name, published) "
-            "VALUES (:title, :topic, :description, :fn, :starter, :tests, :deadline, :max_attempts, :group_name, :published)",
+            "INSERT INTO tasks(title, topic, description, function_name, starter_code, tests_json, deadline, max_attempts, group_name, published, difficulty) "
+            "VALUES (:title, :topic, :description, :fn, :starter, :tests, :deadline, :max_attempts, :group_name, :published, :difficulty)",
             **_task_params(body))
         return row_to_dict(db.one("SELECT * FROM tasks WHERE id = :id", id=tid))
 
@@ -113,7 +114,7 @@ def update_task(task_id: int, body: TaskIn, _: CurrentUser = Depends(require_tea
         db.run(
             "UPDATE tasks SET title = :title, topic = :topic, description = :description, function_name = :fn, "
             "starter_code = :starter, tests_json = :tests, deadline = :deadline, max_attempts = :max_attempts, "
-            "group_name = :group_name, published = :published WHERE id = :id",
+            "group_name = :group_name, published = :published, difficulty = :difficulty WHERE id = :id",
             {**_task_params(body), "id": task_id})
         return row_to_dict(db.one("SELECT * FROM tasks WHERE id = :id", id=task_id))
 
@@ -154,6 +155,24 @@ def update_student(student_id: int, body: StudentPatch, _: CurrentUser = Depends
     return {"id": student_id, "name": name, "group_name": group}
 
 
+@router.post("/students/import")
+async def import_students(file: UploadFile = File(...), group: str = Form(""), commit: bool = Form(False),
+                          _: CurrentUser = Depends(require_teacher)):
+    """Preview (commit=false) or apply an imported class list: name, optional email and group per row."""
+    content = await file.read(roster.MAX_BYTES + 1)
+    if len(content) > roster.MAX_BYTES:
+        raise HTTPException(413, "Файл больше 2 МБ")
+    try:
+        rows = roster.parse(content, file.filename or "", group.strip() or None)
+    except roster.RosterError as exc:
+        raise HTTPException(400, str(exc))
+    with session() as db:
+        plan = roster.plan(db, rows)
+        if commit:
+            roster.apply(db, plan)
+    return {"committed": commit, **roster.summary(plan)}
+
+
 # ------------------------------------------------------------------ gradebook (teacher)
 @router.get("/gradebook")
 def get_gradebook(group: str | None = None, _: CurrentUser = Depends(require_teacher)):
@@ -184,7 +203,7 @@ def set_grade(body: GradeIn, user: CurrentUser = Depends(require_teacher)):
 
 
 def _export_rows(book: dict) -> list[list]:
-    header = ["Студент", "Группа"] + [t["title"] for t in book["tasks"]] + ["Сдано", "Средний балл", "Просрочено", "Не сдано в срок"]
+    header = ["Студент", "Группа"] + [t["title"] for t in book["tasks"]] + ["Сдано", "Средний балл", "Просрочено", "Не сдано в срок", "Уровень"]
     rows = [header]
     for r in book["rows"]:
         line = [r["student"]["name"], r["student"]["group_name"]]
@@ -197,7 +216,7 @@ def _export_rows(book: dict) -> list[list]:
             else:
                 line.append(c["final"])
         s = r["summary"]
-        line += [f"{s['done']}/{s['assigned']}", s["mean"] if s["mean"] is not None else "", s["late"], s["missing"]]
+        line += [f"{s['done']}/{s['assigned']}", s["mean"] if s["mean"] is not None else "", s["late"], s["missing"], r["level"]["label"]]
         rows.append(line)
     return rows
 
@@ -292,7 +311,9 @@ def request_hint(body: HintIn, user: CurrentUser = Depends(current_user)):
                                               s=sid, t=body.task_id)]
     if len(previous) >= grading.MAX_HINTS:
         raise HTTPException(409, f"Подсказки по этому заданию закончились ({grading.MAX_HINTS} из {grading.MAX_HINTS})")
-    text, mode = hints.generate(task, body.code, body.test_results, previous)
+    with session() as db:
+        level = adaptive.for_student(db, sid)["level"]
+    text, mode = hints.generate(task, body.code, body.test_results, previous, level)
     with session() as db:
         db.insert("INSERT INTO hints(student_id, task_id, text, mode) VALUES (:s, :t, :x, :m)",
                   s=sid, t=body.task_id, x=text, m=mode)
@@ -340,14 +361,15 @@ def progress(student_id: int | None = None, user: CurrentUser = Depends(current_
             "r.score, r.mode, r.error_tags_json FROM submissions s JOIN tasks t ON t.id = s.task_id "
             "JOIN reviews r ON r.id = (SELECT MAX(id) FROM reviews WHERE submission_id = s.id) "
             "WHERE s.student_id = :s ORDER BY s.id", s=sid)]
-    tasks = []
+    tasks, items = [], []
     for t in data["tasks"]:
         c = data["cells"].get((sid, t["id"]))
         if c is None:
             continue
+        items.append((t, c))
         attempts = [h for h in history if h["task_id"] == t["id"]]
         tasks.append({
-            "task": {k: t[k] for k in ("id", "title", "topic", "deadline", "max_attempts")},
+            "task": {k: t[k] for k in ("id", "title", "topic", "deadline", "max_attempts", "difficulty")},
             "grade": c,
             "best": max((h["score"] for h in attempts), default=None),
             "scores": [round(h["score"], 1) for h in attempts],
@@ -372,6 +394,7 @@ def progress(student_id: int | None = None, user: CurrentUser = Depends(current_
                       "score": round(h["score"], 1), "tests": f"{h['tests_passed']}/{h['tests_total']}"} for h in history],
         "errors": errors,
         "recommendations": _recommendations(tasks, errors),
+        "level": adaptive.assess(items),
         "hint_penalty": grading.HINT_PENALTY,
     }
 

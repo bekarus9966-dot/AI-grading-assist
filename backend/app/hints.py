@@ -48,7 +48,14 @@ def _rule_hint(task: dict, code: str, test_results: list[dict], previous: list[s
     return candidates[-1]
 
 
-def generate(task: dict, code: str, test_results: list[dict], previous: list[str]) -> tuple[str, str]:
+STYLE = {  # adaptive: how much to explain depends on the student's level (adaptive.py)
+    1: "Студент начинающий: объясняй простыми словами, можно назвать нужную конструкцию языка (цикл, условие, метод строки).",
+    2: "Студент среднего уровня: укажи направление и что проверить, без пошагового разбора.",
+    3: "Студент продвинутый: дай краткий намёк одной-двумя фразами, можно про эффективность и сложность алгоритма.",
+}
+
+
+def generate(task: dict, code: str, test_results: list[dict], previous: list[str], level: int = 1) -> tuple[str, str]:
     """Return (hint text, mode)."""
     if llm.available():
         try:
@@ -59,7 +66,7 @@ def generate(task: dict, code: str, test_results: list[dict], previous: list[str
                 f"## Результаты тестов\n```json\n{json.dumps(visible, ensure_ascii=False)[:4000]}\n```\n\n"
                 f"## Уже выданные подсказки\n" + ("\n".join(f"- {p}" for p in previous) or "нет")
             )
-            data, _model = llm.complete_json(SYSTEM, user, HINT_SCHEMA, effort="low")
+            data, _model = llm.complete_json(SYSTEM + " " + STYLE.get(level, STYLE[1]), user, HINT_SCHEMA, effort="low")
             text = str(data.get("hint", "")).strip()
             if text:
                 return text[:1200], "llm"

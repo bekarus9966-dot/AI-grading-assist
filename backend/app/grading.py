@@ -112,12 +112,20 @@ def student_summary(cells: list[dict]) -> dict:
 
 
 def gradebook(db: DB, group: str | None = None) -> dict:
+    from .adaptive import assess  # adaptive builds on this module
+
     data = load(db, group=group)
+    tasks_by_id = {t["id"]: t for t in data["tasks"]}
     rows = []
     for st in data["students"]:
         cells = {t["id"]: data["cells"][(st["id"], t["id"])] for t in data["tasks"] if (st["id"], t["id"]) in data["cells"]}
-        rows.append({"student": st, "cells": {str(k): v for k, v in cells.items()}, "summary": student_summary(list(cells.values()))})
+        lvl = assess([(tasks_by_id[k], c) for k, c in cells.items()])
+        rows.append({"student": st, "cells": {str(k): v for k, v in cells.items()}, "summary": student_summary(list(cells.values())),
+                     "level": {k: lvl[k] for k in ("level", "label", "reason")}})
+    # Columns: tasks someone has worked on, was graded on, or that have a deadline — not the whole task bank.
+    active = {tid for (_, tid), c in data["cells"].items() if c["attempts"] or c["override"] is not None}
     shown = [t for t in data["tasks"]
-             if not data["students"] or any((st["id"], t["id"]) in data["cells"] for st in data["students"])]
-    tasks = [{k: t[k] for k in ("id", "title", "topic", "deadline", "max_attempts", "group_name")} for t in shown]
+             if any((st["id"], t["id"]) in data["cells"] for st in data["students"])
+             and (t["id"] in active or t.get("deadline"))]
+    tasks = [{k: t[k] for k in ("id", "title", "topic", "deadline", "max_attempts", "group_name", "difficulty")} for t in shown]
     return {"tasks": tasks, "rows": rows, "hint_penalty": HINT_PENALTY}

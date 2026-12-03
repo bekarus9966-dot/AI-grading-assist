@@ -130,13 +130,17 @@ CREATE TABLE IF NOT EXISTS drafts (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (student_id, task_id)
 );
+CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS ix_sub_task ON submissions(task_id, student_id);
 CREATE INDEX IF NOT EXISTS ix_hint ON hints(student_id, task_id);
 CREATE INDEX IF NOT EXISTS ix_rev_sub ON reviews(submission_id);
 CREATE INDEX IF NOT EXISTS ix_sr_ds ON score_records(dataset_id)
 """
 
-TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records", "grades", "hints", "drafts")
+TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records", "grades", "hints", "drafts", "app_meta")
 
 # Columns added after the first release: (table, column, DDL type). Added on startup if missing.
 MIGRATIONS = [
@@ -144,6 +148,8 @@ MIGRATIONS = [
     ("tasks", "max_attempts", "INTEGER"),               # NULL = unlimited
     ("tasks", "group_name", "TEXT"),                    # NULL = every group
     ("tasks", "published", "INTEGER NOT NULL DEFAULT 1"),
+    ("tasks", "difficulty", "INTEGER NOT NULL DEFAULT 1"),   # 1 базовый, 2 средний, 3 продвинутый
+    ("students", "email", "TEXT"),                          # from the import list; links the account on first sign-in
 ]
 
 if not IS_PG:
@@ -207,6 +213,8 @@ def init_db() -> None:
         if db.scalar("SELECT COUNT(*) FROM tasks") == 0:
             from .seed import seed
             seed(db)
+        from .bank import install
+        install(db)
 
 
 def row_to_dict(row: dict) -> dict:

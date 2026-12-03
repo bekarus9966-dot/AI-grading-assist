@@ -5,8 +5,13 @@ export interface Task {
   id: number; title: string; topic: string; description: string;
   function_name: string; starter_code: string; tests: TaskTest[]; max_score: number;
   deadline: string | null; max_attempts: number | null; group_name: string | null; published: number;
+  /** 1 базовый, 2 средний, 3 продвинутый */
+  difficulty: number;
+  /** Student task list only: why the adaptive picker suggests this task, or null. */
+  recommended?: string | null;
 }
-export type TaskInput = Omit<Task, "id" | "max_score" | "published"> & { published: boolean };
+export type TaskInput = Omit<Task, "id" | "max_score" | "published" | "recommended"> & { published: boolean };
+export const DIFFICULTY: Record<number, string> = { 1: "Базовый", 2: "Средний", 3: "Продвинутый" };
 export interface Student { id: number; name: string; group_name: string }
 export interface TestResult { args: unknown[]; expected: unknown; actual: unknown; passed: boolean; error: string | null; kind: string }
 export interface Issue { severity: "error" | "warning" | "info"; line: number | null; message: string; tag: string; label?: string }
@@ -73,8 +78,8 @@ export interface GradeCell {
 }
 export interface GradeSummary { assigned: number; done: number; mean: number | null; late: number; missing: number }
 export interface Gradebook {
-  tasks: Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts" | "group_name">[];
-  rows: { student: Student; cells: Record<string, GradeCell>; summary: GradeSummary }[];
+  tasks: Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts" | "group_name" | "difficulty">[];
+  rows: { student: Student; cells: Record<string, GradeCell>; summary: GradeSummary; level: { level: number; label: string; reason: string } }[];
   hint_penalty: number;
 }
 export interface Group { group_name: string; students: number }
@@ -83,11 +88,19 @@ export interface Similarity { compared: number; pairs: { a: SimilarSub; b: Simil
 export interface Hint { id?: number; text: string; mode: "llm" | "rules"; created_at?: string }
 export interface Progress {
   student: Student; summary: GradeSummary; hint_penalty: number;
-  tasks: { task: Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts">; grade: GradeCell; best: number | null; scores: number[] }[];
+  tasks: { task: Pick<Task, "id" | "title" | "topic" | "deadline" | "max_attempts" | "difficulty">; grade: GradeCell; best: number | null; scores: number[] }[];
   timeline: { id: number; task_title: string; created_at: string; score: number; tests: string }[];
   errors: { tag: string; label: string; count: number; topics: string[] }[];
   recommendations: { kind: "deadline" | "missing" | "topic" | "error" | "ok"; text: string }[];
+  level: StudentLevel;
 }
+export interface StudentLevel {
+  level: number; label: string; reason: string; to_next: string | null; lowered: boolean;
+  by_level: Record<string, { done: number; mean: number | null }>;
+  next: { task_id: number; title: string; topic: string; difficulty: number; reason: string }[];
+}
+export interface RosterRow { row: number; name: string; email: string | null; group_name: string; error: string | null; action: "create" | "update" | "same" | "error" }
+export interface RosterResult { committed: boolean; counts: Record<RosterRow["action"], number>; rows: RosterRow[] }
 
 /** Backend origin: empty = same origin (local single-server mode), else e.g. https://codeassess-api.onrender.com */
 const API_BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
@@ -134,6 +147,13 @@ export const api = {
   groups: () => request<Group[]>("/api/groups"),
   updateStudent: (id: number, patch: { name?: string; group_name?: string }) =>
     request<Student>(`/api/students/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }),
+  importStudents: (file: File, group: string, commit: boolean) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("group", group);
+    fd.append("commit", String(commit));
+    return request<RosterResult>("/api/students/import", { method: "POST", body: fd });
+  },
   gradebook: (group?: string) => request<Gradebook>(`/api/gradebook?${qs({ group })}`),
   setGrade: (body: { student_id: number; task_id: number; score: number | null; comment: string }) => put<{ ok: boolean }>("/api/grades", body),
   /** Downloads the gradebook through the authorised API and hands the file to the browser. */

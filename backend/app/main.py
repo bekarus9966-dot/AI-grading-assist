@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analytics, grading, insights, llm, oulad, reviewer, uploads
+from . import adaptive, analytics, grading, insights, llm, oulad, reviewer, uploads
 from .auth import AUTH_ENABLED, CurrentUser, current_user, require_teacher
 from .routes import router as course_router, student_group, task_for
 from .db import IS_PG, init_db, row_to_dict, session
@@ -70,11 +70,13 @@ def me(user: CurrentUser = Depends(current_user)):
 def list_tasks(user: CurrentUser = Depends(current_user)):
     """Teachers see every task; students only published tasks assigned to their group (or to everyone)."""
     with session() as db:
-        tasks = [row_to_dict(r) for r in db.all("SELECT * FROM tasks ORDER BY id")]
+        tasks = [row_to_dict(r) for r in db.all("SELECT * FROM tasks ORDER BY difficulty, id")]
         if user.is_teacher:
             return tasks
         group = student_group(db, user.student_id)
-    return [t for t in tasks if t["published"] and grading.applies_to(t, group)]
+        # Adaptive: mark the tasks picked for this student's level (see adaptive.py).
+        picks = {x["task_id"]: x["reason"] for x in adaptive.for_student(db, user.student_id)["next"]} if user.student_id else {}
+    return [{**t, "recommended": picks.get(t["id"])} for t in tasks if t["published"] and grading.applies_to(t, group)]
 
 
 @app.get("/api/students")

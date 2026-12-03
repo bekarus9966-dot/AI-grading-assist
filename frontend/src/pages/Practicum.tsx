@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { python } from "@codemirror/lang-python";
 import { keymap } from "@codemirror/view";
-import { api, fmt, fmtDate, toDate, type Hint, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
+import Difficulty from "../components/Difficulty";
+import { api, DIFFICULTY, fmt, fmtDate, toDate, type Hint, type Me, type Review, type Student, type SubmissionRow, type Task, type TestResult } from "../api";
 import { isLowMemoryDevice, pyRunner, type RunResult } from "../pyRunner";
 import ReviewCard from "../components/ReviewCard";
 
@@ -40,13 +41,16 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
       .then(([t, s]) => {
         setTasks(t);
         setStudents(s);
-        setTaskId(t[0]?.id ?? null);
+        // Students open on the task the adaptive picker suggests for their level.
+        setTaskId((t.find((x) => x.recommended) ?? t[0])?.id ?? null);
         setStudentId(s[0]?.id ?? null);
       })
       .catch((e) => setError(`Не удалось загрузить данные: ${e.message}`));
   }, [isTeacher, me]);
 
   const task = useMemo(() => tasks.find((t) => t.id === taskId) ?? null, [tasks, taskId]);
+  /** Suggested tasks first (students), then by difficulty as the API returns them. */
+  const orderedTasks = useMemo(() => [...tasks.filter((t) => t.recommended), ...tasks.filter((t) => !t.recommended)], [tasks]);
 
   useEffect(() => {
     if (!task || !studentId) return;
@@ -123,6 +127,7 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
       });
       setReview(res.review);
       setHistory(await api.submissions({ task_id: task.id, student_id: studentId }));
+      if (!isTeacher) api.tasks().then(setTasks).catch(() => {}); // the level and suggestions may have changed
     } catch (e) {
       setError(`Ошибка проверки: ${(e as Error).message}`);
     } finally {
@@ -170,11 +175,20 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
           </div>
         )}
         <h4>Задания</h4>
-        <div className="task-list" style={{ marginTop: 8 }}>
-          {tasks.map((t) => (
-            <button key={t.id} className={`task-item ${t.id === taskId ? "active" : ""}`} onClick={() => setTaskId(t.id)}>
-              <div className="t">{t.title}{isTeacher && !t.published && <span className="chip gray small" style={{ marginLeft: 6 }}>черновик</span>}</div>
-              <div className="muted small">{t.topic}{t.deadline ? ` · до ${fmtDate(t.deadline)}` : ` · ${t.tests.length} тестов`}</div>
+        {!isTeacher && tasks.some((t) => t.recommended) && (
+          <div className="muted small" style={{ marginTop: 4 }}>★ — подобрано под ваш уровень</div>
+        )}
+        <div className="task-list scrollable" style={{ marginTop: 8 }}>
+          {orderedTasks.map((t) => (
+            <button key={t.id} className={`task-item ${t.id === taskId ? "active" : ""} ${t.recommended ? "recommended" : ""}`} onClick={() => setTaskId(t.id)}>
+              <div className="t">
+                {t.recommended && <span className="star" aria-label="Рекомендуем">★ </span>}
+                {t.title}{isTeacher && !t.published && <span className="chip gray small" style={{ marginLeft: 6 }}>черновик</span>}
+              </div>
+              <div className="muted small">
+                <Difficulty level={t.difficulty} /> {t.topic}{t.deadline ? ` · до ${fmtDate(t.deadline)}` : ""}
+              </div>
+              {t.recommended && <div className="small rec-reason">{t.recommended}</div>}
             </button>
           ))}
         </div>
@@ -187,7 +201,8 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
             <div className="panel-head">
               <div>
                 <h2>{task.title}</h2>
-                <span className="chip">{task.topic}</span> <span className="muted small mono">{task.function_name}()</span>
+                <span className="chip">{task.topic}</span> <span className="chip gray"><Difficulty level={task.difficulty} /> {DIFFICULTY[task.difficulty]}</span>{" "}
+                <span className="muted small mono">{task.function_name}()</span>
               </div>
               <div className="task-meta">
                 {task.deadline && (

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { python } from "@codemirror/lang-python";
-import { api, fmtDate, type Group, type Task, type TaskInput, type TaskTest } from "../api";
+import Difficulty from "../components/Difficulty";
+import { api, DIFFICULTY, fmtDate, type Group, type Task, type TaskInput, type TaskTest } from "../api";
 import { pyRunner } from "../pyRunner";
 
 interface TestRow { args: string; expected: string; kind: "basic" | "edge" }
@@ -10,7 +11,7 @@ const EMPTY: TaskInput = {
   title: "", topic: "", description: "", function_name: "solve",
   starter_code: "def solve(x):\n    \"\"\"Опишите, что возвращает функция.\"\"\"\n    pass\n",
   tests: [{ args: [1], expected: 1, kind: "basic" }],
-  deadline: null, max_attempts: null, group_name: null, published: true,
+  deadline: null, max_attempts: null, group_name: null, published: true, difficulty: 1,
 };
 
 const toRows = (tests: TaskTest[]): TestRow[] =>
@@ -134,7 +135,7 @@ export default function TasksPage() {
             <button key={t.id} className={`task-item ${selected === t.id ? "active" : ""}`} onClick={() => open(t)}>
               <div className="t">{t.title}</div>
               <div className="muted small">
-                {t.topic} · {t.group_name ?? "все группы"}
+                <Difficulty level={t.difficulty} /> {t.topic} · {t.group_name ?? "все группы"}
                 {t.deadline && <> · до {fmtDate(t.deadline)}</>}
               </div>
               {!t.published && <span className="chip gray small">черновик</span>}
@@ -170,6 +171,11 @@ export default function TasksPage() {
               <label className="field">Срок сдачи
                 <input type="datetime-local" value={toLocalInput(form.deadline)}
                   onChange={(e) => set("deadline", e.target.value ? new Date(e.target.value).toISOString() : null)} />
+              </label>
+              <label className="field">Сложность
+                <select value={form.difficulty} onChange={(e) => set("difficulty", Number(e.target.value))}>
+                  {[1, 2, 3].map((n) => <option key={n} value={n}>{DIFFICULTY[n]}</option>)}
+                </select>
               </label>
               <label className="field">Лимит попыток
                 <input type="number" min={1} value={form.max_attempts ?? ""} placeholder="без лимита"
