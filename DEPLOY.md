@@ -1,14 +1,14 @@
-# Развёртывание: Netlify + Render + Supabase (бесплатно)
+# Развёртывание: GitHub Pages + Render + Supabase (бесплатно)
 
 ```
-Браузер ──► Netlify (React, статика)
+Браузер ──► GitHub Pages (React, статика)
    │  Pyodide выполняет Python прямо в браузере
    ├──► Supabase Auth (вход, регистрация) ──► JWT
    └──► Render (FastAPI, Authorization: Bearer <JWT>) ──► Supabase Postgres
                                                      └──► Gemini API (ключ только здесь)
 ```
 
-Netlify и Render забирают код из GitHub, поэтому сначала залейте проект в репозиторий
+GitHub Pages и Render собирают код из GitHub, поэтому сначала залейте проект в репозиторий
 (файлы `.env` и `.venv` исключены через `.gitignore` — проверьте, что ключ не попал в коммит).
 
 ## 1. Supabase — база данных и вход
@@ -20,7 +20,7 @@ Netlify и Render забирают код из GitHub, поэтому снача
      Этот ключ публичный, его можно отдавать в браузер. **Secret / service_role key никуда не копируйте.**
 3. **Connect → Connection string → Session pooler** — скопируйте URI и подставьте пароль базы.
    Это `DATABASE_URL`. Нужен именно pooler: прямое подключение работает только по IPv6, а Render — IPv4.
-4. **Authentication → URL Configuration**: в **Site URL** укажите адрес сайта на Netlify (после шага 3),
+4. **Authentication → URL Configuration**: в **Site URL** укажите адрес сайта на GitHub Pages (шаг 3),
    иначе ссылки подтверждения email будут вести на localhost.
 5. Таблицы создаст сам бэкенд при первом запуске (и включит на них RLS, чтобы их не было видно через
    REST API Supabase по публичному ключу).
@@ -38,7 +38,7 @@ Netlify и Render забирают код из GitHub, поэтому снача
    | `DATABASE_URL` | Session pooler URI из Supabase (шаг 1.3) |
    | `SUPABASE_URL` | Project URL (шаг 1.2) |
    | `TEACHER_EMAILS` | email преподавателей через запятую — они получат роль «преподаватель» |
-   | `CORS_ORIGINS` | адрес сайта на Netlify, например `https://codeassess.netlify.app` (можно вписать после шага 3) |
+   | `CORS_ORIGINS` | адреса сайта через запятую, без пути: `https://bekarus9966-dot.github.io` (и старый `https://ai-grading-assist.netlify.app`) |
    | `GEMINI_API_KEY` | ключ из Google AI Studio |
 
 2. После деплоя откройте `https://<имя>.onrender.com/api/health` — должно быть
@@ -56,21 +56,29 @@ Auto-Deploy **On Commit**): после push в `main` Render пересобир�
 при изменениях внутри `backend/` — правки фронтенда и документации её не вызывают. Если автодеплой выключен,
 нажмите **Manual Deploy → Deploy latest commit**. Новые таблицы и столбцы бэкенд создаёт сам при запуске.
 
-## 3. Netlify — интерфейс
+## 3. GitHub Pages — интерфейс
 
-1. https://app.netlify.com → **Add new site → Import an existing project** → GitHub → репозиторий.
-   Настройки сборки берутся из `netlify.toml` (папка `frontend`, публикуется `dist`).
-2. **Site configuration → Environment variables**:
+Сайт: https://bekarus9966-dot.github.io/AI-grading-assist/
+
+1. В репозитории **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+2. Workflow `.github/workflows/pages.yml` собирает `frontend/` и публикует его при каждом push в `main`,
+   если менялась папка `frontend/` (или сам workflow). Вручную: **Actions → Pages → Run workflow**.
+   Сайт живёт в подпапке `/<имя репозитория>/`, поэтому сборка идёт с `VITE_BASE=/<имя репозитория>/`.
+3. Адреса API и Supabase встроены в workflow как значения по умолчанию. Чтобы их сменить, задайте
+   переменные репозитория (**Settings → Secrets and variables → Actions → Variables**) и перезапустите workflow:
 
    | Переменная | Значение |
    |---|---|
    | `VITE_API_URL` | `https://<имя>.onrender.com` (без `/` в конце) |
    | `VITE_SUPABASE_URL` | Project URL |
-   | `VITE_SUPABASE_PUBLISHABLE_KEY` | Publishable key |
+   | `VITE_SUPABASE_PUBLISHABLE_KEY` | Publishable key (публичный, не secret) |
 
-3. **Deploys → Trigger deploy** (переменные `VITE_*` встраиваются при сборке, поэтому после их изменения
-   нужен новый деплой).
-4. Впишите адрес сайта в `CORS_ORIGINS` на Render и в **Site URL** в Supabase.
+4. Адрес сайта (`https://<логин>.github.io`, без пути) должен быть в `CORS_ORIGINS` на Render, а полный адрес
+   с подпапкой — в **Site URL** в Supabase.
+
+Раньше интерфейс жил на Netlify (`netlify.toml` остался в репозитории). Бесплатные кредиты Netlify
+закончились, и публикация там остановлена: старый адрес отдаёт последнюю собранную версию, но обновления
+идут только на GitHub Pages.
 
 ## 4. Первый вход
 

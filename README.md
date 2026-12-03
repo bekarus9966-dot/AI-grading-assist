@@ -79,7 +79,7 @@ cd frontend; npm run dev
 
 ## Хостинг, база и вход
 
-Netlify (интерфейс) + Render (API) + Supabase (Postgres и вход с ролями студент/преподаватель) —
+GitHub Pages (интерфейс, https://bekarus9966-dot.github.io/AI-grading-assist/) + Render (API) + Supabase (Postgres и вход с ролями студент/преподаватель) —
 пошагово в [DEPLOY.md](DEPLOY.md). Локально без переменных Supabase используется SQLite и вход отключён.
 
 ## OULAD
