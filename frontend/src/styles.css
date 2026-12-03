@@ -173,7 +173,7 @@ button.link.muted { color: var(--muted); }
 .kpis.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .recs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .recs li { padding: 8px 10px; border-radius: 8px; background: #fafbfc; border: 1px solid var(--line); }
-.teacher-note { margin-top: 4px; padding: 4px 8px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 4px; }
+.teacher-note { margin-top: 4px; padding: 4px 8px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); border-radius: 6px; }
 .bar.wide-label { grid-template-columns: minmax(0, 200px) 1fr 32px; }
 .bar.wide-label span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
