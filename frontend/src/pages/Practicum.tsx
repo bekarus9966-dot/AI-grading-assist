@@ -176,7 +176,7 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
             </label>
             <span className="spacer" />
             <button className="btn ghost small" onClick={() => task && onChange(task.starter_code)}>Сбросить код</button>
-            <span className="muted small">Ctrl+Enter — запуск</span>
+            <span className="muted small kbd-hint">Ctrl+Enter — запуск</span>
           </div>
         </div>
 

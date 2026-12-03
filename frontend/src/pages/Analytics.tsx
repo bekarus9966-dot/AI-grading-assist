@@ -15,6 +15,18 @@ const BLUE_RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757
 const cellColor = (v: number) => BLUE_RAMP[Math.min(6, Math.floor(v / (100 / 7)))];
 const short = (s: string, n = 16) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
+/** True on phone-width screens; charts drop outside labels and shorten axis ticks there. */
+function useNarrow(query = "(max-width: 720px)") {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return narrow;
+}
+
 interface Props { query: AnalysisQuery; onQueryChange: (q: AnalysisQuery) => void; llmAvailable: boolean }
 
 export default function AnalyticsPage({ query, onQueryChange, llmAvailable }: Props) {
@@ -150,6 +162,12 @@ export default function AnalyticsPage({ query, onQueryChange, llmAvailable }: Pr
 function Dashboard({ data, picked, togglePick, insightsBlock }: {
   data: Analytics; picked: Record<string, number>; togglePick: (k: string) => void; insightsBlock: React.ReactNode;
 }) {
+  const narrow = useNarrow();
+  // Rotated category labels hang to the left of their tick: give them room and shorten them on phones.
+  const catAxis = narrow
+    ? { tick: AXIS, interval: 0 as const, angle: -35, textAnchor: "end" as const, height: 64, tickFormatter: (v: string) => short(v, 11) }
+    : { tick: AXIS, interval: 0 as const, angle: -25, textAnchor: "end" as const, height: 60 };
+  const catMargin = { top: 10, right: narrow ? 12 : 8, left: narrow ? 12 : -16, bottom: 0 };
   const s = data.summary;
   const levelData = LEVELS.map((l) => ({ level: l, name: LEVEL_LABEL[l], value: data.levels[l] }));
   const assessData = data.assessments.map((a) => ({ name: short(a.name), full: a.name, mean: a.mean, pass_rate: a.pass_rate, ...a.levels }));
@@ -181,7 +199,7 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
           <ResponsiveContainer width="100%" height={240}>
             <PieChart>
               <Pie data={levelData} dataKey="value" nameKey="name" innerRadius={55} outerRadius={90} paddingAngle={2} stroke="#fff" strokeWidth={2}
-                label={({ name, value, percent }) => `${name}: ${value} (${Math.round(percent * 100)}%)`} labelLine={false} fontSize={11}>
+                label={narrow ? false : ({ name, value, percent }) => `${name}: ${value} (${Math.round(percent * 100)}%)`} labelLine={false} fontSize={11}>
                 {levelData.map((d) => <Cell key={d.level} fill={LEVEL_COLOR[d.level]} />)}
               </Pie>
               <Tooltip />
@@ -233,7 +251,7 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
               <BarChart data={data.error_tags.slice(0, 8).map((t) => ({ ...t, short: short(t.label, 26) }))} layout="vertical" margin={{ top: 10, right: 24, left: 10, bottom: 0 }}>
                 <CartesianGrid stroke={GRID} horizontal={false} />
                 <XAxis type="number" tick={AXIS} allowDecimals={false} />
-                <YAxis type="category" dataKey="short" tick={AXIS} width={160} />
+                <YAxis type="category" dataKey="short" tick={AXIS} width={narrow ? 110 : 160} tickFormatter={(v: string) => (narrow ? short(v, 17) : v)} />
                 <Tooltip content={({ payload }) => {
                   const p = payload?.[0]?.payload;
                   return p ? <div className="panel small"><b>{p.label}</b><br />Случаев: {p.count}<br />Темы: {p.topics.join(", ")}</div> : null;
@@ -252,9 +270,9 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
           <h3>Средний балл и успеваемость по работам</h3>
           <div className="muted small">средний балл по каждой оценочной работе; пунктир — порог сдачи</div>
           <ResponsiveContainer width="100%" height={280}>
-            <BarChart data={assessData} margin={{ top: 10, right: 8, left: -16, bottom: 0 }}>
+            <BarChart data={assessData} margin={catMargin}>
               <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis dataKey="name" tick={AXIS} interval={0} angle={-25} textAnchor="end" height={60} />
+              <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} domain={[0, 100]} />
               <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full}
                 formatter={(v, n) => [n === "mean" ? v : `${v}%`, n === "mean" ? "Средний балл" : "Сдали"]} />
@@ -267,9 +285,9 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
           <h3>Уровни по каждой работе</h3>
           <div className="muted small">число оценок высокого, среднего и низкого уровня</div>
           <ResponsiveContainer width="100%" height={280}>
-            <BarChart data={assessData} margin={{ top: 10, right: 8, left: -16, bottom: 0 }}>
+            <BarChart data={assessData} margin={catMargin}>
               <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis dataKey="name" tick={AXIS} interval={0} angle={-25} textAnchor="end" height={60} />
+              <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} allowDecimals={false} />
               <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full} formatter={(v, n) => [v, LEVEL_LABEL[n as Level]]} />
               <Legend formatter={(v) => LEVEL_LABEL[v as Level]} wrapperStyle={{ fontSize: 12 }} />
@@ -298,9 +316,9 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
         </div>
         <div className="grid cols-2">
           <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={compareData} margin={{ top: 10, right: 8, left: -16, bottom: 0 }} barGap={2}>
+            <BarChart data={compareData} margin={catMargin} barGap={2}>
               <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis dataKey="name" tick={AXIS} interval={0} angle={-25} textAnchor="end" height={60} />
+              <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} domain={[0, 100]} />
               <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full} />
               <Legend wrapperStyle={{ fontSize: 12 }} />
@@ -308,9 +326,9 @@ function Dashboard({ data, picked, togglePick, insightsBlock }: {
             </BarChart>
           </ResponsiveContainer>
           <ResponsiveContainer width="100%" height={300}>
-            <LineChart data={compareData} margin={{ top: 10, right: 16, left: -16, bottom: 0 }}>
+            <LineChart data={compareData} margin={{ ...catMargin, right: 16 }}>
               <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis dataKey="name" tick={AXIS} interval={0} angle={-25} textAnchor="end" height={60} />
+              <XAxis dataKey="name" {...catAxis} />
               <YAxis tick={AXIS} domain={[0, 100]} />
               <Tooltip labelFormatter={(_, p) => p?.[0]?.payload.full} />
               <Legend wrapperStyle={{ fontSize: 12 }} />

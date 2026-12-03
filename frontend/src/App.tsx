@@ -9,10 +9,10 @@ import AnalyticsPage from "./pages/Analytics";
 import Login from "./pages/Login";
 
 type Page = "practicum" | "data" | "analytics";
-const PAGES: { id: Page; label: string; teacher: boolean }[] = [
-  { id: "practicum", label: "Практикум · Python и AI-проверка", teacher: false },
-  { id: "data", label: "Результаты и датасеты", teacher: true },
-  { id: "analytics", label: "Аналитический модуль", teacher: true },
+const PAGES: { id: Page; label: string; short: string; teacher: boolean }[] = [
+  { id: "practicum", label: "Практикум · Python и AI-проверка", short: "Практикум", teacher: false },
+  { id: "data", label: "Результаты и датасеты", short: "Результаты", teacher: true },
+  { id: "analytics", label: "Аналитический модуль", short: "Аналитика", teacher: true },
 ];
 
 const pageFromHash = (): Page => {
@@ -78,25 +78,31 @@ function Shell() {
         <div className="brand">AI-<span>CodeAssess</span></div>
         <nav className="nav">
           {visible.map((p) => (
-            <button key={p.id} className={current === p.id ? "active" : ""} onClick={() => go(p.id)}>{p.label}</button>
+            <button key={p.id} className={current === p.id ? "active" : ""} onClick={() => go(p.id)}>
+              <span className="long">{p.label}</span>
+              <span className="short">{p.short}</span>
+            </button>
           ))}
         </nav>
         <div className="status">
           <span className={`badge ${py.status === "ready" ? "ok" : py.status === "error" ? "" : "warn"}`} title={py.info}>
             <span className="dot" />
-            {py.status === "ready" ? "Python готов" : py.status === "error" ? "Python: ошибка загрузки" : "Загрузка Python…"}
+            <span className="long">{py.status === "ready" ? "Python готов" : py.status === "error" ? "Python: ошибка загрузки" : "Загрузка Python…"}</span>
+            <span className="short">Python</span>
           </span>
           {health ? (
             <span className={`badge ${health.llm.available ? "ok" : "warn"}`} title={health.llm.reason ?? health.llm.model ?? ""}>
               <span className="dot" />
-              {health.llm.available ? `ИИ: ${health.llm.model}` : "ИИ: эвристический режим"}
+              <span className="long">{health.llm.available ? `ИИ: ${health.llm.model}` : "ИИ: эвристический режим"}</span>
+              <span className="short">ИИ</span>
             </span>
           ) : (
             <span className="badge"><span className="dot" />API недоступен</span>
           )}
           {me && me.auth_enabled && (
-            <span className="badge" title={me.email}>
-              {me.name} · {isTeacher ? "преподаватель" : "студент"}
+            <span className="badge user" title={me.email}>
+              <span className="name">{me.name}</span>
+              <span className="long"> · {isTeacher ? "преподаватель" : "студент"}</span>
               <button className="link-btn" onClick={() => supabase?.auth.signOut()}>Выйти</button>
             </span>
           )}

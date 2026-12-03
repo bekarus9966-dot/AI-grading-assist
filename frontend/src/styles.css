@@ -118,9 +118,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .checklist label { display: flex; gap: 6px; align-items: center; font-size: 12.5px; }
 
 @media (max-width: 1200px) {
-  .practicum { grid-template-columns: 1fr; }
+  .practicum { grid-template-columns: minmax(0, 1fr); }
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .cols-2, .cols-3 { grid-template-columns: 1fr; }
+  .cols-2, .cols-3 { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Auth */
@@ -131,3 +131,73 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .login input { width: 100%; }
 input[type="email"], input[type="password"] { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: #fff; }
 .link-btn { background: none; border: 0; color: #9fb6ff; cursor: pointer; padding: 0 0 0 6px; font-size: 12px; text-decoration: underline; }
+
+/* Desktop shows the full labels; phones swap in the short ones. */
+.short { display: none; }
+.badge.user { white-space: nowrap; }
+.badge.user .name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+
+/* Narrow desktop / tablet: tighter top bar */
+@media (max-width: 1100px) {
+  .topbar { gap: 16px; padding: 0 16px; }
+  .nav button { padding: 0 10px; }
+  .nav .long { display: none; }
+  .nav .short { display: inline; }
+}
+
+/* Phones */
+@media (max-width: 720px) {
+  :root { font-size: 14px; }
+  .topbar {
+    height: auto; flex-wrap: wrap; gap: 0; padding: 0;
+  }
+  .brand { padding: 12px 14px; }
+  .topbar .status { padding: 0 14px 0 0; gap: 6px; min-width: 0; }
+  .topbar .status .long { display: none; }
+  .topbar .status .short { display: inline; }
+  .badge { padding: 3px 8px; }
+  .badge.user .name { max-width: 110px; }
+  .nav {
+    order: 3; width: 100%; height: 44px; overflow-x: auto; scrollbar-width: none;
+    border-top: 1px solid #263044;
+  }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav button { flex: 1 0 auto; padding: 0 14px; }
+
+  main { padding: 12px 12px 40px; }
+  .panel { padding: 12px; }
+  .panel + .panel { margin-top: 12px; }
+  .grid { gap: 12px; }
+  h2 { font-size: 17px; }
+
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi { padding: 10px 12px; }
+  .kpi .v { font-size: 22px; }
+
+  /* Wide tables scroll sideways inside their panel instead of stretching the page */
+  .panel > table, .panel > div:not(.table-scroll) > table {
+    display: block; overflow-x: auto; white-space: nowrap; -webkit-overflow-scrolling: touch;
+  }
+  .table-scroll { max-height: 360px; }
+
+  /* Filters: full-width fields, two per row */
+  .row > label.field { flex: 1 1 140px; min-width: 0; }
+  .row > label.field select, .row > label.field input { width: 100%; }
+  .source-tabs { display: flex; width: 100%; overflow-x: auto; }
+  .source-tabs button { flex: 1 0 auto; }
+
+  /* Practicum */
+  .task-list { flex-direction: row; overflow-x: auto; padding-bottom: 4px; scroll-snap-type: x mandatory; }
+  .task-item { flex: 0 0 72%; scroll-snap-align: start; }
+  .kbd-hint { display: none; }
+  .console { max-height: 200px; }
+  .score-ring b { font-size: 34px; }
+  .bar { grid-template-columns: 96px 1fr 32px; }
+  .rec { grid-template-columns: 1fr; gap: 4px; }
+  .legend-inline { flex-wrap: wrap; gap: 6px 12px; }
+
+  /* 16px inputs stop iOS from zooming into the field on focus */
+  select, input[type="text"], input[type="number"], input[type="email"], input[type="password"] { font-size: 16px; padding: 8px 10px; }
+  .btn { padding: 9px 14px; }
+  .login-wrap { padding: 16px; align-items: start; padding-top: 12vh; }
+}
