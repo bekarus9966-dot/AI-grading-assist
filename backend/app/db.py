@@ -150,6 +150,25 @@ CREATE TABLE IF NOT EXISTS notifications (
     sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (student_id, kind, ref)
 );
+CREATE TABLE IF NOT EXISTS ga_datasets (
+    id {PK},
+    name TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{{}}',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS ga_records (
+    id {PK},
+    dataset_id INTEGER NOT NULL REFERENCES ga_datasets(id) ON DELETE CASCADE,
+    student_key TEXT NOT NULL,
+    student_name TEXT NOT NULL,
+    work_key TEXT NOT NULL,
+    work_name TEXT NOT NULL,
+    work_order REAL NOT NULL,
+    criterion TEXT NOT NULL,
+    score REAL,
+    max_score REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_ga_ds ON ga_records(dataset_id);
 CREATE INDEX IF NOT EXISTS ix_sub_task ON submissions(task_id, student_id);
 CREATE INDEX IF NOT EXISTS ix_hint ON hints(student_id, task_id);
 CREATE INDEX IF NOT EXISTS ix_rev_sub ON reviews(submission_id);
@@ -158,7 +177,7 @@ CREATE INDEX IF NOT EXISTS ix_comment_sub ON comments(submission_id)
 """
 
 TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records", "grades", "hints", "drafts", "app_meta",
-          "comments", "notifications")
+          "comments", "notifications", "ga_datasets", "ga_records")
 
 # Columns added after the first release: (table, column, DDL type). Added on startup if missing.
 MIGRATIONS = [

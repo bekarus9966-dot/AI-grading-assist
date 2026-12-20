@@ -167,6 +167,50 @@ export interface StudentLevel {
 export interface RosterRow { row: number; name: string; email: string | null; group_name: string; error: string | null; action: "create" | "update" | "same" | "error" }
 export interface RosterResult { committed: boolean; counts: Record<RosterRow["action"], number>; rows: RosterRow[] }
 
+// ---------------------------------------------------------------- AI-GradeAnalytics
+export interface GaRequirement { name: string; value: number; ok: boolean }
+export interface GaPreview {
+  filename: string; layout: "long" | "wide"; errors: string[]; error_count: number; warnings: string[];
+  stats: { records: number; empty: number; zero: number; students: number; works: number; criteria: number };
+  requirements: GaRequirement[];
+}
+export interface GaDataset { id: number; name: string; created_at: string; records: number; students: number; works: number; meta: { filename: string; warnings: string[] } }
+export interface GaThresholds { pass: number; high: number; drop: number }
+export interface GaResult { obtained: number | null; max: number | null; pct: number | null; level: Level | null; counted: number; total: number; empty: string[] }
+export interface GaRuleHit { rule: "R1" | "R2"; criterion: string | null; works: string[]; values: number[]; text: string }
+export interface GaStudent {
+  key: string; name: string; results: Record<string, GaResult>; first: number | null; last: number | null; delta: number | null;
+  criteria_delta: Record<string, { first: number | null; last: number | null; delta: number | null }>;
+  mean: number | null; counted_works: number; support: GaRuleHit[];
+}
+export interface GaWork {
+  key: string; name: string; order: number; students: number; counted: number; empty: number; partial: number;
+  mean: number | null; median: number | null; pass_rate: number | null; passed: number; levels: Record<Level, number>;
+  criteria: Record<string, { mean: number | null; counted: number }>;
+}
+export interface GaAnalysis {
+  empty: boolean; thresholds: GaThresholds; thresholds_note: string;
+  all_works: { key: string; name: string; order: number }[]; all_students: { key: string; name: string }[];
+  works: GaWork[]; criteria: string[]; common_criteria: string[]; students: GaStudent[];
+  support: { key: string; name: string; last: number | null; delta: number | null; rules: GaRuleHit[] }[];
+  group_change: null | { first: string; last: string; mean: { first: number | null; last: number | null; delta: number | null };
+    criteria: { criterion: string; first: number | null; last: number | null; delta: number | null }[] };
+  raw: Record<string, Record<string, Record<string, { score: number | null; max: number }>>>;
+  requirements: GaRequirement[]; rules: { id: string; text: string }[];
+}
+export interface GaQuery {
+  source: "platform" | "upload"; dataset_id?: number | null; group?: string | null;
+  works?: string[] | null; students?: string[] | null; thresholds?: Partial<GaThresholds>;
+}
+export interface GaRecommendation {
+  student_key: string; name: string; mode: "llm" | "rules"; model?: string; grounded: boolean; ai_rejected?: string[];
+  indicator: { criterion: string; work_key: string; work: string; value_pct: number; text: string } | null;
+  next_task: { task_id: number; title: string; why: string } | null;
+  check: { criterion: string; target_pct: number; text: string } | null;
+  advice: string;
+}
+export interface GaAdvice { mode: "llm" | "rules"; model?: string; fallback_reason?: string; recommendations: GaRecommendation[] }
+
 /** Backend origin: empty = same origin (local single-server mode), else e.g. https://codeassess-api.onrender.com */
 const API_BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
@@ -282,6 +326,23 @@ export const api = {
   deleteDataset: (id: number) => request<{ ok: boolean }>(`/api/datasets/${id}`, { method: "DELETE" }),
   analytics: (q: AnalysisQuery) => post<Analytics>("/api/analytics", q),
   insights: (q: AnalysisQuery) => post<Insights>("/api/insights", q),
+  gaDatasets: () => request<GaDataset[]>("/api/grade-analytics/datasets"),
+  gaPreview: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<GaPreview>("/api/grade-analytics/preview", { method: "POST", body: fd });
+  },
+  gaCommit: (file: File, name: string) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("name", name);
+    return request<{ dataset_id: number; records: number; warnings: string[] }>("/api/grade-analytics/commit", { method: "POST", body: fd });
+  },
+  gaSample: () => post<{ dataset_id: number; records: number }>("/api/grade-analytics/sample", {}),
+  gaTemplate: () => download("/api/grade-analytics/template", "gradeanalytics-template.csv"),
+  gaDelete: (id: number) => request<{ ok: boolean }>(`/api/grade-analytics/datasets/${id}`, { method: "DELETE" }),
+  gaAnalyse: (q: GaQuery) => post<GaAnalysis>("/api/grade-analytics", q),
+  gaAdvice: (q: GaQuery & { student_keys?: string[]; use_llm: boolean }) => post<GaAdvice>("/api/grade-analytics/recommendations", q),
 };
 
 export const LEVEL_LABEL: Record<Level, string> = { high: "Высокий", medium: "Средний", low: "Низкий" };

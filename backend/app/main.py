@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from . import adaptive, analytics, grading, insights, llm, notify, oulad, reviewer, uploads
 from .auth import AUTH_ENABLED, CurrentUser, current_user, require_teacher
 from .routes import router as course_router, student_group, task_for
+from .ga_api import router as ga_router
 from .db import IS_PG, init_db, row_to_dict, session
 from .settings import csv_env
 from .tags import label
@@ -43,6 +44,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],  # file name of gradebook exports
 )
 app.include_router(course_router)
+app.include_router(ga_router)
 
 
 # ------------------------------------------------------------------ meta

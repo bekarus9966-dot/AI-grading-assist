@@ -32,9 +32,10 @@ const GradebookPage = lazyPage(() => import("./pages/Gradebook"));
 const ProgressView = lazyPage(() => import("./pages/Progress"));
 const DataSources = lazyPage(() => import("./pages/DataSources"));
 const AnalyticsPage = lazyPage(() => import("./pages/Analytics"));
+const GradeAnalyticsPage = lazyPage(() => import("./pages/GradeAnalytics"));
 const OverviewPage = lazyPage(() => import("./pages/Overview"));
 
-type Page = "overview" | "practicum" | "progress" | "tasks" | "gradebook" | "data" | "analytics";
+type Page = "overview" | "practicum" | "progress" | "tasks" | "gradebook" | "data" | "analytics" | "grades";
 type Audience = "all" | "teacher" | "student";
 const PAGES: { id: Page; label: string; short: string; who: Audience }[] = [
   { id: "overview", label: "Требует внимания", short: "Внимание", who: "teacher" },
@@ -44,6 +45,7 @@ const PAGES: { id: Page; label: string; short: string; who: Audience }[] = [
   { id: "gradebook", label: "Журнал", short: "Журнал", who: "teacher" },
   { id: "data", label: "Результаты и датасеты", short: "Результаты", who: "teacher" },
   { id: "analytics", label: "Аналитический модуль", short: "Аналитика", who: "teacher" },
+  { id: "grades", label: "AI-GradeAnalytics · результаты по критериям", short: "GradeAnalytics", who: "teacher" },
 ];
 
 /** Free Render sleeps after 15 min idle; the first request then takes up to a minute. */
@@ -200,6 +202,7 @@ function Shell() {
           {me && isTeacher && current === "analytics" && (
             <AnalyticsPage query={query} onQueryChange={setQuery} llmAvailable={!!health?.llm.available} />
           )}
+          {me && isTeacher && current === "grades" && <GradeAnalyticsPage llmAvailable={!!health?.llm.available} />}
         </Suspense>
       </main>
       {account && me && <Account me={me} onClose={() => setAccount(false)} onChange={setMe} />}

@@ -484,3 +484,7 @@ table.heatmap td.hm { min-width: 64px; border: 2px solid var(--panel); border-ra
   .badge.user .link-btn.name { max-width: 110px; }
 }
 @media (prefers-reduced-motion: reduce) { .steps li.active .mark { animation: none; } }
+
+/* AI-GradeAnalytics: change in percentage points */
+td.up, .up { color: #146b49; font-weight: 600; }
+td.down, .down { color: #a12f2b; font-weight: 600; }
