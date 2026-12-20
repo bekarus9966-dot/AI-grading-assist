@@ -579,6 +579,46 @@ def progress(student_id: int | None = None, user: CurrentUser = Depends(current_
         "recommendations": _recommendations(tasks, errors),
         "level": adaptive.assess(items),
         "hint_penalty": grading.HINT_PENALTY,
+        "skills": _skills(sid, st["group_name"]),
+    }
+
+
+def _skills(sid: int, group: str | None) -> dict | None:
+    """AI-GradeAnalytics for one student: each rubric criterion per task, the trend forecast, the support rules,
+    a rule-based next step and the teacher's goals. Tasks = the student's reviewed tasks."""
+    from . import gagoals, gradeadvice, gradeanalytics as ga
+
+    with session() as db:
+        recs = [r for r in ga.platform_records(db, group) if r["student_key"] == str(sid)]
+        goals = gagoals.listing(db, student_id=sid)
+        bank = [row_to_dict(r) for r in db.all("SELECT * FROM tasks WHERE published = 1 ORDER BY id")]
+        done = {r["task_id"] for r in db.all("SELECT DISTINCT task_id FROM submissions WHERE student_id = :s", s=sid)}
+    recs = [r for r in recs if r["score"] is not None]  # only tasks the student actually did
+    goals_out = [{k: g[k] for k in ("id", "task_id", "task_title", "criterion", "baseline_pct", "target_pct", "status",
+                                    "status_label", "result_pct", "note", "created_at", "checked_at")} for g in goals]
+    if not recs:
+        return {"works": [], "criteria": [], "goals": goals_out} if goals_out else None
+    a = ga.compute(recs)
+    me = a["students"][0]
+    wkeys = [w["key"] for w in a["works"]]
+    raw = a["raw"][me["key"]]
+    criteria = []
+    for c in a["criteria"]:
+        vals = [round(100 * v["score"] / v["max"], 1) if (v := raw.get(wk, {}).get(c)) and v["score"] is not None else None
+                for wk in wkeys]
+        known = [v for v in vals if v is not None]
+        criteria.append({"name": c, "values": vals, "last": known[-1] if known else None,
+                         "level": ga.level_of(known[-1], a["thresholds"]) if known else None,
+                         "delta": me["criteria_delta"][c]["delta"]})
+    group_tasks = [t for t in bank if grading.applies_to(t, group)]
+    cands = gradeadvice.candidates(group_tasks, me["results"][wkeys[-1]]["level"], done)
+    return {
+        "thresholds": a["thresholds"],
+        "works": [{"key": w["key"], "name": w["name"], "pct": me["results"][w["key"]]["pct"],
+                   "level": me["results"][w["key"]]["level"]} for w in a["works"]],
+        "criteria": criteria, "delta": me["delta"], "forecast": me["forecast"],
+        "rules": [{"rule": h["rule"], "text": h["text"]} for h in me["support"]],
+        "next": gradeadvice.rule_based(a, me, cands), "goals": goals_out,
     }
 
 

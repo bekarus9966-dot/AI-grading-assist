@@ -8,13 +8,15 @@ const KINDS: { kind: Kind; label: string; icon: string; hint: string }[] = [
   { kind: "question", label: "Вопросы студентов", icon: "💬", hint: "Комментарии студентов к решениям без ответа преподавателя" },
   { kind: "no_ai", label: "Без разбора ИИ", icon: "⚠", hint: "ИИ не ответил — оценка выставлена автоматической проверкой" },
   { kind: "low", label: "Низкий балл", icon: "↓", hint: "Последняя попытка ниже порога за 14 дней" },
+  { kind: "support", label: "Нужна поддержка", icon: "◎", hint: "AI-GradeAnalytics: сработало правило R1/R2 или прогноз ниже порога" },
+  { kind: "goal", label: "Цели проверены", icon: "◇", hint: "Результат задания, назначенного из рекомендации ИИ" },
   { kind: "similar", label: "Похожие решения", icon: "≈", hint: "Почти одинаковый код у разных студентов" },
   { kind: "deadline", label: "Скоро дедлайн", icon: "⏰", hint: "В ближайшие 72 часа, решения сдали не все" },
   { kind: "missed", label: "Пропущенные дедлайны", icon: "✕", hint: "Дедлайн прошёл за последние 14 дней, решения нет" },
 ];
 
 /** Teacher's start page: everything that needs a look, newest first. */
-export default function Overview({ onOpen }: { onOpen?: (page: "gradebook" | "tasks") => void }) {
+export default function Overview({ onOpen }: { onOpen?: (page: "gradebook" | "tasks" | "grades") => void }) {
   const [groups, setGroups] = useState<Group[]>([]);
   const [group, setGroup] = useState("");
   const [data, setData] = useState<Attention | null>(null);
@@ -102,7 +104,7 @@ export default function Overview({ onOpen }: { onOpen?: (page: "gradebook" | "ta
 
 function Item({ it, lowThreshold, onView, onRetry, retrying, onOpen }: {
   it: AttentionItem; lowThreshold: number; onView: (id: number) => void; onRetry: (id: number) => void;
-  retrying: number | null; onOpen?: (page: "gradebook" | "tasks") => void;
+  retrying: number | null; onOpen?: (page: "gradebook" | "tasks" | "grades") => void;
 }) {
   const meta = KINDS.find((k) => k.kind === it.kind)!;
   let title: React.ReactNode;
@@ -143,6 +145,34 @@ function Item({ it, lowThreshold, onView, onRetry, retrying, onOpen }: {
       actions = it.submission_ids.map((id, i) => (
         <button key={id} className="btn small ghost" onClick={() => onView(id)}>Решение {i + 1}</button>
       ));
+      break;
+    case "support": {
+      const f = it.forecast;
+      title = <>{it.student.name} <span className="muted">({it.student.group_name})</span></>;
+      body = (
+        <div className="att-support">
+          {it.rules.map((r, i) => <div key={i} className="small"><span className={`ga-rule-tag ${r.rule}`}>{r.rule}</span> {r.text}</div>)}
+          {f && (
+            <div className="small">
+              <span className={`ga-rule-tag ${f.risk ? "R2" : "ok"}`}>прогноз</span>{" "}
+              к заданию № {f.horizon}: <b className={f.risk ? "fail" : ""}>{f.value}%</b>
+              {f.slope !== null && <span className="muted"> · {f.slope > 0 ? "+" : ""}{f.slope} п.п. за задание</span>}
+            </div>
+          )}
+        </div>
+      );
+      actions = onOpen && <button className="btn small" onClick={() => onOpen("grades")}>В GradeAnalytics</button>;
+      break;
+    }
+    case "goal":
+      title = <>{it.student.name} <span className="muted">({it.student.group_name})</span> · {it.task.title}</>;
+      body = (
+        <span className="small">
+          «{it.criterion}»: {it.baseline !== null && <>было {it.baseline}% → </>}стало <b className={it.status === "met" ? "pass" : "fail"}>{it.result}%</b>
+          {" "}при цели {it.target}% — <b>{it.status === "met" ? "цель достигнута" : "цель пока не достигнута"}</b>
+        </span>
+      );
+      actions = it.submission_id && <button className="btn small ghost" onClick={() => onView(it.submission_id!)}>Открыть решение</button>;
       break;
     case "deadline":
     case "missed":

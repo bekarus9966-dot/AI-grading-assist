@@ -6,7 +6,10 @@ Kinds, most urgent first:
 - low         — latest attempt in the last RECENT_DAYS scored below LOW_SCORE and has no manual grade;
 - similar     — two recent latest attempts on a task are nearly identical;
 - deadline    — a deadline within SOON_HOURS and students who have not submitted;
-- missed      — a deadline passed within RECENT_DAYS and students who never submitted.
+- missed      — a deadline passed within RECENT_DAYS and students who never submitted;
+- support     — AI-GradeAnalytics on the platform's criterion scores: rule R1/R2 fired, or the trend forecast for
+                the next task is below the pass threshold;
+- goal        — a goal from a recommendation was checked within RECENT_DAYS (met or missed).
 """
 from __future__ import annotations
 
@@ -104,9 +107,31 @@ def collect(db, group: str | None = None, now: datetime | None = None) -> dict:
                           "deadline": t["deadline"], "at": t["deadline"], "count": len(waiting), "assigned": assigned,
                           "names": sorted(s["name"] for s in waiting)[:NAMES_SHOWN]})
 
-    order = {"question": 0, "no_ai": 1, "low": 2, "similar": 3, "deadline": 4, "missed": 5}
+    # AI-GradeAnalytics: support rules and the forecast over the four rubric criteria.
+    from . import gagoals, gradeanalytics as ga
+    a = ga.compute(ga.platform_records(db, group))
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    for s in a["students"]:
+        f = s["forecast"]
+        sid = int(s["key"])
+        if sid not in students or not (s["support"] or (f and f["risk"] and s["counted_works"] >= 2)):
+            continue
+        items.append({"kind": "support", "at": stamp, "student": {k: students[sid][k] for k in ("id", "name", "group_name")},
+                      "rules": [{"rule": h["rule"], "text": h["text"]} for h in s["support"]],
+                      "last": s["last"], "delta": s["delta"], "forecast": f})
+    for g in gagoals.listing(db, "platform") + gagoals.listing(db, "upload"):
+        if g["status"] == "open" or g["student_id"] not in students or not _recent(g["checked_at"], now):
+            continue
+        items.append({"kind": "goal", "at": g["checked_at"], "goal_id": g["id"], "status": g["status"],
+                      "criterion": g["criterion"], "target": g["target_pct"], "result": g["result_pct"],
+                      "baseline": g["baseline_pct"], "submission_id": g["submission_id"],
+                      "student": {k: students[g["student_id"]][k] for k in ("id", "name", "group_name")},
+                      "task": {"id": g["task_id"], "title": g["task_title"] or ""}})
+
+    order = {"question": 0, "no_ai": 1, "low": 2, "support": 3, "goal": 4, "similar": 5, "deadline": 6, "missed": 7}
     items.sort(key=lambda i: (order[i["kind"]], -(grading.parse_utc(i.get("at")) or now).timestamp()))
     counts: dict[str, int] = {}
     for i in items:
         counts[i["kind"]] = counts.get(i["kind"], 0) + 1
-    return {"items": items, "counts": counts, "thresholds": {"low": LOW_SCORE, "similar": round(SIMILAR * 100)}}
+    return {"items": items, "counts": counts, "thresholds": {"low": LOW_SCORE, "similar": round(SIMILAR * 100),
+                                                                 "pass": a["thresholds"]["pass"]}}

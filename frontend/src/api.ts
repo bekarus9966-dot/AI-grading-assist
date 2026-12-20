@@ -72,8 +72,12 @@ export type AttentionItem =
   | ({ kind: "no_ai"; submission_id: number; at: string; score: number } & Ref)
   | ({ kind: "low"; submission_id: number; at: string; score: number; attempts: number; max_attempts: number | null } & Ref)
   | { kind: "similar"; similarity: number; at: string; task: { id: number; title: string }; students: Pick<Student, "id" | "name" | "group_name">[]; submission_ids: number[] }
-  | { kind: "deadline" | "missed"; task: { id: number; title: string }; deadline: string; at: string; count: number; assigned: number; names: string[] };
-export interface Attention { items: AttentionItem[]; counts: Partial<Record<AttentionItem["kind"], number>>; thresholds: { low: number; similar: number } }
+  | { kind: "deadline" | "missed"; task: { id: number; title: string }; deadline: string; at: string; count: number; assigned: number; names: string[] }
+  | { kind: "support"; at: string; student: Pick<Student, "id" | "name" | "group_name">; rules: { rule: "R1" | "R2"; text: string }[];
+      last: number | null; delta: number | null; forecast: GaForecast | null }
+  | ({ kind: "goal"; at: string; goal_id: number; status: "met" | "missed"; criterion: string; target: number; result: number | null;
+      baseline: number | null; submission_id: number | null } & Ref);
+export interface Attention { items: AttentionItem[]; counts: Partial<Record<AttentionItem["kind"], number>>; thresholds: { low: number; similar: number; pass: number } }
 export interface TaskStatRow {
   task: { id: number; title: string; topic: string; difficulty: number; deadline: string | null; group_name: string | null };
   assigned: number; submitted: number; graded: number; mean: number | null; pass_rate: number | null; attempts: number | null;
@@ -158,6 +162,14 @@ export interface Progress {
   errors: { tag: string; label: string; count: number; topics: string[] }[];
   recommendations: { kind: "deadline" | "missing" | "topic" | "error" | "ok"; text: string }[];
   level: StudentLevel;
+  skills: StudentSkills | null;
+}
+export interface StudentSkills {
+  thresholds?: GaThresholds;
+  works: { key: string; name: string; pct: number | null; level: Level | null }[];
+  criteria: { name: string; values: (number | null)[]; last: number | null; level: Level | null; delta: number | null }[];
+  delta?: number | null; forecast?: GaForecast | null; rules?: { rule: "R1" | "R2"; text: string }[];
+  next?: GaRecommendation; goals: GaGoal[];
 }
 export interface StudentLevel {
   level: number; label: string; reason: string; to_next: string | null; lowered: boolean;
@@ -181,7 +193,14 @@ export interface GaRuleHit { rule: "R1" | "R2"; criterion: string | null; works:
 export interface GaStudent {
   key: string; name: string; results: Record<string, GaResult>; first: number | null; last: number | null; delta: number | null;
   criteria_delta: Record<string, { first: number | null; last: number | null; delta: number | null }>;
-  mean: number | null; counted_works: number; support: GaRuleHit[];
+  mean: number | null; counted_works: number; support: GaRuleHit[]; forecast: GaForecast | null;
+}
+export interface GaForecast { value: number; slope: number | null; points: number; horizon: number; level: Level; risk: boolean }
+export interface GaGoal {
+  id: number; source: "platform" | "upload"; dataset_id: number | null; student_key: string; student_name: string;
+  student_id: number | null; linked_name?: string | null; task_id: number; task_title: string | null; criterion: string;
+  baseline_pct: number | null; target_pct: number; note: string; status: "open" | "met" | "missed"; status_label: string;
+  result_pct: number | null; submission_id?: number | null; created_at: string; checked_at: string | null; auto?: boolean;
 }
 export interface GaWork {
   key: string; name: string; order: number; students: number; counted: number; empty: number; partial: number;
@@ -197,10 +216,11 @@ export interface GaAnalysis {
     criteria: { criterion: string; first: number | null; last: number | null; delta: number | null }[] };
   raw: Record<string, Record<string, Record<string, { score: number | null; max: number }>>>;
   requirements: GaRequirement[]; rules: { id: string; text: string }[];
+  forecast: { horizon: number; mean: number | null; note: string; risk: ({ key: string; name: string; last: number | null } & GaForecast)[] };
 }
 export interface GaQuery {
   source: "platform" | "upload"; dataset_id?: number | null; group?: string | null;
-  works?: string[] | null; students?: string[] | null; thresholds?: Partial<GaThresholds>;
+  works?: string[] | null; students?: string[] | null; thresholds?: Partial<GaThresholds>; horizon?: number | null;
 }
 export interface GaRecommendation {
   student_key: string; name: string; mode: "llm" | "rules"; model?: string; grounded: boolean; ai_rejected?: string[];
@@ -243,8 +263,8 @@ const post = <T,>(url: string, body: unknown) => withBody<T>("POST")(url, body);
 const put = <T,>(url: string, body: unknown) => withBody<T>("PUT")(url, body);
 
 /** Fetches a file through the authorised API and hands it to the browser as a download. */
-async function download(url: string, fallbackName: string) {
-  const res = await send(url);
+async function download(url: string, fallbackName: string, init: RequestInit = {}) {
+  const res = await send(url, init);
   const cd = res.headers.get("Content-Disposition") ?? "";
   const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(cd)?.[1] ?? /filename="([^"]+)"/.exec(cd)?.[1] ?? fallbackName);
   const href = URL.createObjectURL(await res.blob());
@@ -343,6 +363,14 @@ export const api = {
   gaDelete: (id: number) => request<{ ok: boolean }>(`/api/grade-analytics/datasets/${id}`, { method: "DELETE" }),
   gaAnalyse: (q: GaQuery) => post<GaAnalysis>("/api/grade-analytics", q),
   gaAdvice: (q: GaQuery & { student_keys?: string[]; use_llm: boolean }) => post<GaAdvice>("/api/grade-analytics/recommendations", q),
+  gaExport: (q: GaQuery) => download("/api/grade-analytics/export", "gradeanalytics-report.xlsx",
+    { method: "POST", body: JSON.stringify(q), headers: { "Content-Type": "application/json" } }),
+  gaGoals: (source?: string, dataset_id?: number | null) => request<GaGoal[]>(`/api/grade-analytics/goals?${qs({ source, dataset_id })}`),
+  gaCreateGoal: (g: { source: "platform" | "upload"; dataset_id?: number | null; student_key: string; student_name: string; task_id: number;
+    criterion: string; baseline_pct?: number | null; target_pct: number; note?: string }) => post<GaGoal>("/api/grade-analytics/goals", g),
+  gaGoalResult: (id: number, result_pct: number) => request<GaGoal>(`/api/grade-analytics/goals/${id}`,
+    { method: "PATCH", body: JSON.stringify({ result_pct }), headers: { "Content-Type": "application/json" } }),
+  gaDeleteGoal: (id: number) => request<{ ok: boolean }>(`/api/grade-analytics/goals/${id}`, { method: "DELETE" }),
 };
 
 export const LEVEL_LABEL: Record<Level, string> = { high: "Высокий", medium: "Средний", low: "Низкий" };

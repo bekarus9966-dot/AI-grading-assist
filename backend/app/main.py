@@ -20,6 +20,7 @@ from . import adaptive, analytics, grading, insights, llm, notify, oulad, review
 from .auth import AUTH_ENABLED, CurrentUser, current_user, require_teacher
 from .routes import router as course_router, student_group, task_for
 from .ga_api import router as ga_router
+from . import gagoals
 from .db import IS_PG, init_db, row_to_dict, session
 from .settings import csv_env
 from .tags import label
@@ -173,6 +174,10 @@ def _save_review(db, sub_id: int, r: dict) -> None:
          "iss": json.dumps(r["issues"], ensure_ascii=False), "tags": json.dumps(r["error_tags"]),
          "model": r.get("model"), "why": r.get("fallback_reason"), "w": json.dumps(r.get("weights") or {}),
          "crit": json.dumps(r.get("criteria") or [], ensure_ascii=False)})
+    try:  # goals from AI-GradeAnalytics recommendations for this student and task
+        gagoals.check_submission(db, sub_id)
+    except Exception:
+        logging.getLogger("codeassess.goals").exception("Goal check for submission %s failed", sub_id)
 
 
 def public_review(r: dict | None, user: CurrentUser) -> dict | None:

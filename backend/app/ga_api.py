@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import gradeadvice, gradeanalytics as ga
+from . import gagoals, gareport, gradeadvice, gradeanalytics as ga
 from .auth import CurrentUser, require_teacher
 from .db import row_to_dict, session
 
@@ -95,6 +95,7 @@ def load_sample(_: CurrentUser = Depends(require_teacher)):
 def delete(ds_id: int, _: CurrentUser = Depends(require_teacher)):
     with session() as db:
         db.run("DELETE FROM ga_records WHERE dataset_id = :id", {"id": ds_id})
+        db.run("DELETE FROM ga_goals WHERE dataset_id = :id", {"id": ds_id})
         db.run("DELETE FROM ga_datasets WHERE id = :id", {"id": ds_id})
     return {"ok": True}
 
@@ -106,6 +107,7 @@ class Query(BaseModel):
     works: list[str] | None = None
     students: list[str] | None = None
     thresholds: dict[str, float] = {}
+    horizon: int | None = Field(default=None, ge=1, le=50, description="Номер работы, до которой строится прогноз")
 
 
 class AdviceIn(Query):
@@ -135,7 +137,7 @@ def _validate_thresholds(th: dict) -> None:
 @router.post("")
 def analyse(q: Query, _: CurrentUser = Depends(require_teacher)):
     _validate_thresholds(q.thresholds)
-    return ga.compute(_records(q), q.thresholds, q.works, q.students)
+    return ga.compute(_records(q), q.thresholds, q.works, q.students, q.horizon)
 
 
 @router.post("/recommendations")
@@ -154,3 +156,72 @@ def recommendations(body: AdviceIn, _: CurrentUser = Depends(require_teacher)):
             for r in db.all("SELECT DISTINCT student_id, task_id FROM submissions"):
                 done.setdefault(str(r["student_id"]), set()).add(r["task_id"])
     return gradeadvice.generate(a, chosen, tasks, done, prefer_llm=body.use_llm)
+
+
+# ------------------------------------------------------------------ report
+@router.post("/export")
+def export(q: Query, _: CurrentUser = Depends(require_teacher)):
+    _validate_thresholds(q.thresholds)
+    a = ga.compute(_records(q), q.thresholds, q.works, q.students, q.horizon)
+    with session() as db:
+        title = "Все группы системы"
+        if q.source == "platform" and q.group:
+            title = f"Группа {q.group}"
+        elif q.source == "upload":
+            title = (db.one("SELECT name FROM ga_datasets WHERE id = :id", id=q.dataset_id) or {}).get("name", "Файл")
+        goals = gagoals.listing(db, q.source, q.dataset_id if q.source == "upload" else None)
+    content = gareport.workbook(a, title, goals)
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=\"gradeanalytics-report.xlsx\""})
+
+
+# ------------------------------------------------------------------ goals from recommendations
+class GoalIn(BaseModel):
+    source: Literal["platform", "upload"]
+    dataset_id: int | None = None
+    student_key: str = Field(min_length=1)
+    student_name: str = Field(min_length=1)
+    task_id: int
+    criterion: str = Field(min_length=1)
+    baseline_pct: float | None = Field(default=None, ge=0, le=100)
+    target_pct: float = Field(gt=0, le=100)
+    note: str = ""
+
+
+class GoalResult(BaseModel):
+    result_pct: float = Field(ge=0, le=100)
+
+
+@router.get("/goals")
+def goals(source: str | None = None, dataset_id: int | None = None, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        return gagoals.listing(db, source, dataset_id)
+
+
+@router.post("/goals")
+def create_goal(body: GoalIn, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        if db.one("SELECT id FROM tasks WHERE id = :id", id=body.task_id) is None:
+            raise HTTPException(404, "Задание не найдено")
+        dup = db.one("SELECT id FROM ga_goals WHERE source = :s AND COALESCE(dataset_id, 0) = :d AND student_key = :k "
+                     "AND task_id = :t AND status = 'open'", s=body.source, d=body.dataset_id or 0, k=body.student_key,
+                     t=body.task_id)
+        if dup:
+            raise HTTPException(409, "Это задание уже назначено студенту и ещё не выполнено")
+        return gagoals.create(db, {**body.model_dump(), "dataset_id": body.dataset_id if body.source == "upload" else None})
+
+
+@router.patch("/goals/{gid}")
+def goal_result(gid: int, body: GoalResult, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        g = gagoals.set_result(db, gid, body.result_pct)
+    if g is None:
+        raise HTTPException(404, "Цель не найдена")
+    return g
+
+
+@router.delete("/goals/{gid}")
+def delete_goal(gid: int, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        db.run("DELETE FROM ga_goals WHERE id = :id", {"id": gid})
+    return {"ok": True}

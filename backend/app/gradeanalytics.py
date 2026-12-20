@@ -209,8 +209,26 @@ def _mean(xs: list[float]) -> float | None:
     return round(st.fmean(xs), 1) if xs else None
 
 
+def forecast(values: list[float | None], horizon: int, th: dict) -> dict | None:
+    """Linear trend over the work results (position 1..n, empty works skipped), extended to work number `horizon`.
+    Least squares; with a single result the forecast is that result. Clamped to 0–100."""
+    pts = [(i + 1, v) for i, v in enumerate(values) if v is not None]
+    if not pts:
+        return None
+    if len(pts) == 1:
+        slope, value = None, pts[0][1]
+    else:
+        mx = st.fmean(x for x, _ in pts)
+        my = st.fmean(y for _, y in pts)
+        slope = sum((x - mx) * (y - my) for x, y in pts) / sum((x - mx) ** 2 for x, _ in pts)
+        value = my + slope * (horizon - mx)
+    value = round(min(100.0, max(0.0, value)), 1)
+    return {"value": value, "slope": round(slope, 1) if slope is not None else None, "points": len(pts),
+            "horizon": horizon, "level": level_of(value, th), "risk": value < th["pass"]}
+
+
 def compute(records: list[dict], thresholds: dict | None = None, works: list[str] | None = None,
-            students: list[str] | None = None) -> dict:
+            students: list[str] | None = None, horizon: int | None = None) -> dict:
     """Group and individual results. `works` narrows everything to those works (first/last are taken among them);
     `students` narrows the individual panel and the support list, while group statistics stay over the whole group."""
     th = {**DEFAULT_THRESHOLDS, **{k: float(v) for k, v in (thresholds or {}).items() if v is not None}}
@@ -223,6 +241,7 @@ def compute(records: list[dict], thresholds: dict | None = None, works: list[str
     work_list = sorted({(r["work_order"], r["work_name"], r["work_key"]) for r in records})
     wkeys = [k for *_, k in work_list]
     criteria = list(dict.fromkeys(r["criterion"] for r in records))
+    horizon = max(len(wkeys), int(horizon)) if horizon else len(wkeys) + 1  # default: the next work
     per_work_crit: dict[str, set[str]] = defaultdict(set)
     for r in records:
         per_work_crit[r["work_key"]].add(r["criterion"])
@@ -274,7 +293,7 @@ def compute(records: list[dict], thresholds: dict | None = None, works: list[str
         done = [res[w]["pct"] for w in wkeys if res[w]["pct"] is not None]
         stu_out.append({"key": sk, "name": names[sk], "results": res, "first": first, "last": last, "delta": delta,
                         "criteria_delta": crit_delta, "mean": _mean(done), "counted_works": len(done),
-                        "support": hits})
+                        "support": hits, "forecast": forecast([res[w]["pct"] for w in wkeys], horizon, th)})
 
     # ---- group statistics (whole group, chosen works)
     work_out = []
@@ -308,6 +327,9 @@ def compute(records: list[dict], thresholds: dict | None = None, works: list[str
                          for c in criteria],
         }
 
+    risk = sorted((s for s in stu_out if s["forecast"] and s["forecast"]["risk"]),
+                  key=lambda s: (s["forecast"]["value"], name_key(s["name"])))
+    fvals = [s["forecast"]["value"] for s in stu_out if s["forecast"]]
     support = sorted((s for s in stu_out if s["support"]),
                      key=lambda s: (-len(s["support"]), s["last"] if s["last"] is not None else 101, name_key(s["name"])))
     visible = stu_out
@@ -315,6 +337,7 @@ def compute(records: list[dict], thresholds: dict | None = None, works: list[str
         wanted_s = set(students)
         visible = [s for s in stu_out if s["key"] in wanted_s]
         support = [s for s in support if s["key"] in wanted_s]
+        risk = [s for s in risk if s["key"] in wanted_s]
 
     raw_out = {s["key"]: {wk: {c: {"score": v[0], "max": v[1]} for c, v in raw[s["key"]].get(wk, {}).items()}
                           for wk in wkeys} for s in visible}
@@ -327,6 +350,10 @@ def compute(records: list[dict], thresholds: dict | None = None, works: list[str
         "students": visible, "support": [{"key": s["key"], "name": s["name"], "last": s["last"], "delta": s["delta"],
                                           "rules": s["support"]} for s in support],
         "group_change": group_change, "raw": raw_out,
+        "forecast": {"horizon": horizon, "mean": _mean(fvals),
+                     "risk": [{"key": s["key"], "name": s["name"], "last": s["last"], **s["forecast"]} for s in risk],
+                     "note": "Линейный тренд по результатам работ (метод наименьших квадратов), продолженный до работы "
+                             f"№ {horizon}. Это ориентир для раннего вмешательства, а не оценка: чем меньше работ, тем он грубее."},
         "requirements": requirements,
         "rules": [
             {"id": "R1", "text": f"Один навык (критерий) ниже {th['pass']:g}% в двух работах подряд"},

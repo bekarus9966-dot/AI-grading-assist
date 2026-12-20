@@ -169,6 +169,25 @@ CREATE TABLE IF NOT EXISTS ga_records (
     max_score REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_ga_ds ON ga_records(dataset_id);
+CREATE TABLE IF NOT EXISTS ga_goals (
+    id {PK},
+    source TEXT NOT NULL,
+    dataset_id INTEGER,
+    student_key TEXT NOT NULL,
+    student_name TEXT NOT NULL,
+    student_id INTEGER,
+    task_id INTEGER NOT NULL,
+    criterion TEXT NOT NULL,
+    baseline_pct REAL,
+    target_pct REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    result_pct REAL,
+    submission_id INTEGER,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    checked_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_ga_goal_st ON ga_goals(student_id, task_id);
 CREATE INDEX IF NOT EXISTS ix_sub_task ON submissions(task_id, student_id);
 CREATE INDEX IF NOT EXISTS ix_hint ON hints(student_id, task_id);
 CREATE INDEX IF NOT EXISTS ix_rev_sub ON reviews(submission_id);
@@ -177,7 +196,7 @@ CREATE INDEX IF NOT EXISTS ix_comment_sub ON comments(submission_id)
 """
 
 TABLES = ("students", "users", "tasks", "submissions", "reviews", "datasets", "score_records", "grades", "hints", "drafts", "app_meta",
-          "comments", "notifications", "ga_datasets", "ga_records")
+          "comments", "notifications", "ga_datasets", "ga_records", "ga_goals")
 
 # Columns added after the first release: (table, column, DDL type). Added on startup if missing.
 MIGRATIONS = [

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, DIFFICULTY, fmtDate, LEVEL_COLOR, scoreLevel, type Progress } from "../api";
+import { api, DIFFICULTY, fmtDate, LEVEL_COLOR, scoreLevel, type Progress, type StudentSkills } from "../api";
 import Difficulty from "../components/Difficulty";
 import SubmissionViewer from "../components/SubmissionViewer";
 
@@ -81,6 +81,8 @@ export default function ProgressView({ studentId, embedded = false }: { studentI
         )}
       </div>
 
+      {p.skills && <SkillsPanel sk={p.skills} embedded={embedded} />}
+
       <div className="panel">
         <h3 style={{ marginBottom: 8 }}>Что сделать дальше</h3>
         <ul className="recs">
@@ -157,6 +159,105 @@ export default function ProgressView({ studentId, embedded = false }: { studentI
       </div>
       {viewing !== null && (
         <SubmissionViewer submissionId={viewing} isTeacher={studentId !== undefined} onClose={() => setViewing(null)} />
+      )}
+    </div>
+  );
+}
+
+
+const fmt = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${v}%`);
+
+/** AI-GradeAnalytics for the student: criteria across tasks, trend forecast, the next step and the teacher's goals. */
+function SkillsPanel({ sk, embedded }: { sk: StudentSkills; embedded: boolean }) {
+  const pass = sk.thresholds?.pass ?? 50;
+  const f = sk.forecast;
+  const next = sk.next;
+  return (
+    <div className="panel sk">
+      <div className="panel-head">
+        <div>
+          <h3>{embedded ? "Навыки по критериям" : "Мои навыки"}</h3>
+          <div className="muted small">процент по каждому критерию рубрики в заданиях с ИИ-проверкой, от первого к последнему</div>
+        </div>
+        {f && (
+          <div className={`sk-forecast ${f.level}`} title="Линейный тренд по вашим заданиям — ориентир, а не оценка">
+            <span>прогноз на следующее задание</span>
+            <b>{f.value}%</b>
+            {f.slope !== null && <em>{f.slope > 0 ? "↗ +" : f.slope < 0 ? "↘ " : "→ "}{f.slope} п.п. за задание</em>}
+          </div>
+        )}
+      </div>
+
+      {sk.criteria.length > 0 && (
+        <div className="sk-grid">
+          {sk.criteria.map((c) => (
+            <div key={c.name} className="sk-card">
+              <div className="sk-name">{c.name}</div>
+              <div className={`sk-value ${c.level ?? ""}`}>{fmt(c.last)}</div>
+              <div className="sk-bars" aria-label={`${c.name}: ${c.values.map((v) => fmt(v)).join(", ")}`}>
+                {c.values.map((v, i) => (
+                  <span key={i} title={`${sk.works[i]?.name ?? ""}: ${fmt(v)}`}
+                    style={{ height: `${Math.max(4, v ?? 0)}%`, background: v === null ? "#e6e3dc" : LEVEL_COLOR[v >= (sk.thresholds?.high ?? 75) ? "high" : v >= pass ? "medium" : "low"] }} />
+                ))}
+                <i style={{ bottom: `${pass}%` }} />
+              </div>
+              <div className="sk-delta muted small">
+                {c.delta === null ? `${sk.works.length} задан.` : <span className={c.delta > 0 ? "pass" : c.delta < 0 ? "fail" : ""}>{c.delta > 0 ? "+" : ""}{c.delta} п.п. с первого задания</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(sk.rules?.length ?? 0) > 0 && (
+        <div className="sk-rules">
+          {sk.rules!.map((r, i) => <div key={i} className="small"><span className={`ga-rule-tag ${r.rule}`}>{r.rule}</span> {r.text}</div>)}
+        </div>
+      )}
+
+      {next?.indicator && (
+        <div className="sk-next">
+          <div>
+            <div className="sk-label">Слабое место</div>
+            <b>{next.indicator.criterion}</b> — {next.indicator.value_pct}%
+          </div>
+          {next.next_task && (
+            <div>
+              <div className="sk-label">Следующее задание</div>
+              <b>#{next.next_task.task_id} {next.next_task.title}</b>
+            </div>
+          )}
+          {next.check && (
+            <div>
+              <div className="sk-label">Цель</div>
+              <b>{next.check.criterion} ≥ {next.check.target_pct}%</b>
+            </div>
+          )}
+        </div>
+      )}
+
+      {sk.goals.length > 0 && (
+        <>
+          <h4 style={{ margin: "16px 0 8px" }}>{embedded ? "Цели от преподавателя" : "Цели от преподавателя"}</h4>
+          <div className="sk-goals">
+            {sk.goals.map((g) => (
+              <div key={g.id} className={`sk-goal ${g.status}`}>
+                <span className={`ga-goal-status ${g.status}`}>{g.status === "open" ? "◷" : g.status === "met" ? "✓" : "✕"} {g.status_label}</span>
+                <div className="sk-goal-main">
+                  <b>#{g.task_id} {g.task_title}</b>
+                  <div className="small">«{g.criterion}» не ниже <b>{g.target_pct}%</b>
+                    {g.baseline_pct !== null && <span className="muted"> · было {g.baseline_pct}%</span>}
+                    {g.result_pct !== null && <> · стало <b className={g.status === "met" ? "pass" : "fail"}>{g.result_pct}%</b></>}
+                  </div>
+                  {g.note && <div className="muted small">{g.note}</div>}
+                </div>
+              </div>
+            ))}
+          </div>
+          {!embedded && sk.goals.some((g) => g.status !== "met") && (
+            <div className="muted small" style={{ marginTop: 6 }}>Решите задание в «Практикуме» — цель проверится автоматически после ревью.</div>
+          )}
+        </>
       )}
     </div>
   );
