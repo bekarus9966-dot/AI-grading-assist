@@ -164,6 +164,13 @@ def _code_hash(task: dict, code: str, tests: list[dict]) -> str:
     return hashlib.sha256(json.dumps(sig, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
+def _unfinished_tests(task: dict, stderr: str) -> list[dict]:
+    """The run was stopped before any test finished (endless loop, crash): every test counts as failed."""
+    error = "TimeoutError: превышено время выполнения" if "TimeoutError" in stderr else "Тест не выполнен"
+    return [{"args": t["args"], "expected": t["expected"], "actual": None, "passed": False, "error": error,
+             "kind": t.get("kind", "basic")} for t in task["tests"]]
+
+
 def _save_review(db, sub_id: int, r: dict) -> None:
     db.run(
         "INSERT INTO reviews(submission_id, mode, score, correctness, quality, style, edge_cases, summary, issues_json, "
@@ -233,7 +240,7 @@ def create_submission(body: SubmissionIn, background: BackgroundTasks, user: Cur
         used = db.scalar("SELECT COUNT(*) FROM submissions WHERE task_id = :t AND student_id = :s", t=body.task_id, s=student_id)
     if not user.is_teacher and task.get("max_attempts") and used >= task["max_attempts"]:
         raise HTTPException(409, f"Попытки по заданию закончились ({used} из {task['max_attempts']})")
-    tests = [t.model_dump() for t in body.test_results]
+    tests = [t.model_dump() for t in body.test_results] or _unfinished_tests(task, body.stderr)
     passed = sum(1 for t in tests if t["passed"])
     want_llm = body.use_llm and llm.available()
     code_hash = _code_hash(task, body.code, tests)

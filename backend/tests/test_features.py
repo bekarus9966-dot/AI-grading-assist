@@ -82,6 +82,30 @@ def test_failed_ai_review_is_friendly_for_students_and_can_be_retried(client, fa
     assert len(used) == 1  # the retry did not create another attempt
 
 
+def test_endless_loop_scores_zero_correctness(client, fake_llm, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: False)
+    task = client.post("/api/tasks", json={**TASK, "title": "Бесконечный цикл"}).json()
+    sid = _student(client, "Цикл Тест")
+    r = client.post("/api/submissions", json={
+        "task_id": task["id"], "student_id": sid, "code": "def sum_even(xs):\n    while True:\n        pass\n",
+        "stderr": "TimeoutError: превышено время выполнения (5 с)", "test_results": []}).json()
+    assert (r["tests_passed"], r["tests_total"]) == (0, 2)
+    assert r["review"]["correctness"] == 0 and r["review"]["edge_cases"] == 0
+    assert [i["tag"] for i in r["review"]["issues"]].count("infinite_loop_risk") == 1
+
+
+def test_endless_loop_overrides_ai_correctness(client, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "complete_json", lambda *a, **k: (
+        {"correctness": 90, "edge_cases": 50, "quality": 50, "style": 50, "summary": "ok", "issues": []}, "fake"))
+    task = client.post("/api/tasks", json={**TASK, "title": "Бесконечный цикл с ИИ"}).json()
+    sid = _student(client, "Цикл ИИ")
+    sub = client.post("/api/submissions", json={"task_id": task["id"], "student_id": sid, "code": "while True: pass",
+                                                "stderr": "TimeoutError", "test_results": []}).json()["submission_id"]
+    review = client.get(f"/api/submissions/{sub}/review").json()["review"]
+    assert review["mode"] == "llm" and review["correctness"] == 0
+
+
 def test_stale_pending_review_counts_as_done(client, fake_llm, monkeypatch):
     task = client.post("/api/tasks", json={**TASK, "title": "Зависшее ревью"}).json()
     sid = _student(client, "Зависший Тест")

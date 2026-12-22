@@ -76,7 +76,10 @@ def heuristic_review(task: dict, code: str, test_results: list[dict], stderr: st
     edge = [r for r in test_results if r.get("kind") == "edge"]
     edge_cases = 100.0 * sum(1 for r in edge if r.get("passed")) / len(edge) if edge else correctness
 
-    for r in test_results:
+    timed_out = total > 0 and all(str(r.get("error") or "").startswith("TimeoutError") for r in test_results)
+    if timed_out:  # one remark instead of the same one for every test
+        add("infinite_loop_risk", "Выполнение остановлено по времени, ни один тест не завершился. Проверьте условие выхода из цикла", "error")
+    for r in [] if timed_out else test_results:
         if r.get("error"):
             etype = str(r["error"]).split(":", 1)[0].strip() or "Error"
             add(f"runtime:{etype}", f"Тест {r.get('args')} упал с ошибкой: {r['error']}", "error")

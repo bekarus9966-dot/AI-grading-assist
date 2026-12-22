@@ -87,7 +87,9 @@ class PyRunner {
         worker.terminate();
         this.spawn();
         resolve({
-          stdout: "", stderr: "", tests: [], durationMs: timeoutMs, timedOut: true,
+          stdout: "", stderr: "", durationMs: timeoutMs, timedOut: true,
+          // No test finished: all of them count as failed.
+          tests: (opts.tests ?? []).map((t) => ({ ...t, actual: null, passed: false, error: "TimeoutError: превышено время выполнения" })),
           error: `TimeoutError: превышено время выполнения (${timeoutMs / 1000} с) — возможен бесконечный цикл`,
         });
       }, timeoutMs);
