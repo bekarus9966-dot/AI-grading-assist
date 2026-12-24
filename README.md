@@ -18,6 +18,7 @@ backend/            FastAPI + SQLite
   app/seed.py       демо-задания, студенты, попытки
   app/routes.py     редактор заданий, группы, журнал, экспорт, подсказки, черновики, прогресс
   app/grading.py    итоговая оценка: AI-балл, штраф за подсказки, ручная оценка, сроки
+  app/demogrades.py демо-оценки: заполнение пустых ячеек журнала и удаление
   app/similarity.py поиск похожих решений (AST-нормализация)
   app/hints.py      AI-подсказки без готового решения
   tests/            pytest (запуск: .venv\Scripts\python -m pytest)

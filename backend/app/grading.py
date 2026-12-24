@@ -64,7 +64,9 @@ def load(db: DB, group: str | None = None, student_id: int | None = None) -> dic
         "SELECT student_id, task_id, COUNT(*) AS n FROM submissions GROUP BY student_id, task_id")}
     hints = {(r["student_id"], r["task_id"]): r["n"] for r in db.all(
         "SELECT student_id, task_id, COUNT(*) AS n FROM hints GROUP BY student_id, task_id")}
-    overrides = {(r["student_id"], r["task_id"]): r for r in db.all("SELECT * FROM grades")}
+    # A demo grade (demogrades.py) must not hide the result of a real submission.
+    overrides = {(r["student_id"], r["task_id"]): r for r in db.all("SELECT * FROM grades")
+                 if r["teacher"] != "demo" or (r["student_id"], r["task_id"]) not in latest}
 
     tasks_by_id = {t["id"]: t for t in tasks}
     cells = {}

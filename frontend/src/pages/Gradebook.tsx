@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, fmtDate, LEVEL_COLOR, scoreLevel, type GradeCell, type Gradebook, type Group, type Similarity, type Student, type Task } from "../api";
 import ProgressView from "./Progress";
 import Difficulty from "../components/Difficulty";
+import DemoGrades from "../components/DemoGrades";
 import ImportStudents from "../components/ImportStudents";
 import SubmissionViewer from "../components/SubmissionViewer";
 import TaskStats from "../components/TaskStats";
@@ -46,6 +47,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
   const [edit, setEdit] = useState<{ student: Student; taskId: number } | null>(null);
   const [profile, setProfile] = useState<Student | null>(null);
   const [importing, setImporting] = useState(false);
+  const [demo, setDemo] = useState(false);
   const [filter, setFilter] = useStoredFilter("gradebook-columns");
 
   const load = () => api.gradebook(group || undefined).then(setBook).catch((e) => setError(e.message));
@@ -87,6 +89,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
           </div>
           <div className="row">
             <button className="btn" onClick={() => setImporting(true)}>⬆ Импорт студентов</button>
+            <button className="btn" onClick={() => setDemo(true)}>Заполнить демо-оценками</button>
             <button className="btn" onClick={() => download("xlsx")}>⬇ Excel</button>
             <button className="btn" onClick={() => download("csv")}>⬇ CSV</button>
           </div>
@@ -147,6 +150,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
         <GradeEditor key={`${edit.student.id}-${edit.taskId}`} student={edit.student} task={book.tasks.find((t) => t.id === edit.taskId)!}
           cell={editing} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />
       )}
+      {demo && <DemoGrades group={group} onClose={() => setDemo(false)} onDone={load} />}
       {importing && (
         <ImportStudents defaultGroup={group} onClose={() => setImporting(false)}
           onDone={async () => { await load(); onGroupsChange(await api.groups()); }} />

@@ -151,6 +151,7 @@ export interface Gradebook {
   rows: { student: Student; cells: Record<string, GradeCell>; summary: GradeSummary; level: { level: number; label: string; reason: string } }[];
   hint_penalty: number;
 }
+export interface DemoStudent { id: number; name: string; group_name: string; empty: number; demo: number; linked: boolean }
 export interface Group { group_name: string; students: number }
 export interface SimilarSub { id: number; student_id: number; student_name: string; group_name: string; code: string; created_at: string }
 export interface Similarity { compared: number; pairs: { a: SimilarSub; b: SimilarSub; similarity: number }[] }
@@ -312,6 +313,9 @@ export const api = {
   },
   gradebook: (group?: string) => request<Gradebook>(`/api/gradebook?${qs({ group })}`),
   setGrade: (body: { student_id: number; task_id: number; score: number | null; comment: string }) => put<{ ok: boolean }>("/api/grades", body),
+  demoGrades: (group?: string) => request<DemoStudent[]>(`/api/grades/demo?${qs({ group })}`),
+  fillDemoGrades: (student_ids: number[]) => post<{ filled: number }>("/api/grades/demo", { student_ids }),
+  clearDemoGrades: (group?: string) => request<{ removed: number }>(`/api/grades/demo?${qs({ group })}`, { method: "DELETE" }),
   /** Downloads the gradebook through the authorised API and hands the file to the browser. */
   exportGradebook: (format: "xlsx" | "csv", group?: string, taskIds?: number[]) =>
     download(`/api/gradebook/export?${qs({ format, group, tasks: taskIds?.join(",") })}`, `gradebook.${format}`),

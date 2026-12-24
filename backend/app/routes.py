@@ -15,7 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTT
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import adaptive, attention, grading, hints, notify, roster, rubric, similarity, taskstats
+from . import adaptive, attention, demogrades, grading, hints, notify, roster, rubric, similarity, taskstats
 from .auth import CurrentUser, current_user, require_teacher
 from .db import row_to_dict, session
 from .tags import label
@@ -302,6 +302,28 @@ def set_grade(body: GradeIn, background: BackgroundTasks, user: CurrentUser = De
                 "teacher = excluded.teacher, updated_at = CURRENT_TIMESTAMP",
                 {"s": body.student_id, "t": body.task_id, "score": body.score, "c": body.comment.strip(), "who": user.email})
     return {"ok": True}
+
+
+class DemoIn(BaseModel):
+    student_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+@router.get("/grades/demo")
+def demo_overview(group: str | None = None, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        return demogrades.overview(db, group or None)
+
+
+@router.post("/grades/demo")
+def demo_fill(body: DemoIn, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        return {"filled": demogrades.fill(db, body.student_ids)}
+
+
+@router.delete("/grades/demo")
+def demo_clear(group: str | None = None, _: CurrentUser = Depends(require_teacher)):
+    with session() as db:
+        return {"removed": demogrades.clear(db, group or None)}
 
 
 def _export_rows(book: dict) -> list[list]:
