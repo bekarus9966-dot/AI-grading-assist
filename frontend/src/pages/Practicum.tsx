@@ -389,7 +389,7 @@ export default function Practicum({ me, llmAvailable }: { me: Me; llmAvailable: 
                     <td className="small muted">{fmtDate(h.created_at)}</td>
                     <td className="small">{h.tests_passed}/{h.tests_total}</td>
                     <td className="small">
-                      <span className="chip gray">{h.review_state === "pending" ? "ИИ…" : h.mode === "llm" ? "ИИ" : "авто"}</span>
+                      <span className="chip gray">{h.review_state === "pending" ? "ИИ…" : h.mode === "llm" ? "ИИ" : h.mode === "demo" ? "демо" : "авто"}</span>
                       {h.comments > 0 && <span className="chip" style={{ marginLeft: 4 }} title="Комментарии">💬 {h.comments}</span>}
                     </td>
                     <td className="num">

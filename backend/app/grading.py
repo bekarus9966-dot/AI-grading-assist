@@ -90,6 +90,7 @@ def cell(task: dict, last: dict | None, attempts: int, hints: int, override: dic
         "hints": hints,
         "penalty": penalty,
         "override": float(override["score"]) if override else None,
+        "demo": bool(override and override["teacher"] == "demo"),
         "comment": override["comment"] if override else "",
         "final": round(final, 1) if final is not None else None,
         "attempts": attempts,

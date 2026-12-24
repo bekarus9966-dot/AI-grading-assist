@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type DemoStudent } from "../api";
 
-/** Fills empty gradebook cells with made-up scores for the picked students, and removes such scores. */
+/** Fills empty gradebook cells with made-up attempts for the picked students, and removes them. */
 export default function DemoGrades({ group, onClose, onDone }: { group: string; onClose: () => void; onDone: () => void }) {
   const [students, setStudents] = useState<DemoStudent[] | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
@@ -42,15 +42,15 @@ export default function DemoGrades({ group, onClose, onDone }: { group: string; 
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Демо-оценки">
+      <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Демо-данные">
         <div className="panel-head">
-          <h3>Демо-оценки{group && ` · ${group}`}</h3>
+          <h3>Демо-данные{group && ` · ${group}`}</h3>
           <button className="btn ghost" onClick={onClose} aria-label="Закрыть">✕</button>
         </div>
         <p className="muted small" style={{ marginTop: 0 }}>
-          Пустые ячейки отмеченных студентов заполнятся вымышленными баллами с комментарием «Демо-данные».
-          Уже стоящие оценки не меняются, письма не отправляются. Снимите отметку с настоящих студентов:
-          они увидят эти баллы в своём прогрессе.
+          Для пустых ячеек отмеченных студентов создаются вымышленные попытки за последние 8 недель: тесты, баллы
+          по критериям, замечания. По ним строятся все страницы аналитики. Настоящие результаты не меняются, письма
+          не отправляются. Снимите отметку с настоящих студентов: они увидят эти данные в своём прогрессе.
         </p>
         {!students && !error && <div className="muted">Загрузка…</div>}
         {students && (
@@ -79,13 +79,13 @@ export default function DemoGrades({ group, onClose, onDone }: { group: string; 
         <div className="row" style={{ marginTop: 12 }}>
           <button className="btn primary" disabled={busy || cells === 0}
             onClick={() => act(async () => `Заполнено ячеек: ${(await api.fillDemoGrades([...picked])).filled}.`)}>
-            {busy ? "Подождите…" : `Заполнить демо-оценками (${cells})`}
+            {busy ? "Подождите…" : `Заполнить демо-данными (${cells})`}
           </button>
           {demo > 0 && (
             <button className="btn" disabled={busy}
-              onClick={() => confirm(`Удалить демо-оценки (${demo})? Остальные оценки останутся.`)
-                && act(async () => `Удалено демо-оценок: ${(await api.clearDemoGrades(group || undefined)).removed}.`)}>
-              Удалить демо-оценки ({demo})
+              onClick={() => confirm(`Удалить демо-данные (ячеек: ${demo})? Настоящие результаты останутся.`)
+                && act(async () => `Очищено ячеек: ${(await api.clearDemoGrades(group || undefined)).removed}.`)}>
+              Удалить демо-данные ({demo})
             </button>
           )}
         </div>

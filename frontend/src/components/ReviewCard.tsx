@@ -66,7 +66,7 @@ export default function ReviewCard({ review, phase, slow, testsLine, isTeacher, 
       <div className="panel-head">
         <h3>AI-ревью</h3>
         <span className="chip gray">
-          {pending ? "предварительно" : review.mode === "llm" ? `ИИ · ${review.model ?? ""}` : "автоматическая проверка"}
+          {pending ? "предварительно" : review.mode === "llm" ? `ИИ · ${review.model ?? ""}` : review.mode === "demo" ? "демо-данные" : "автоматическая проверка"}
           {cached && " · из кэша"}
         </span>
       </div>

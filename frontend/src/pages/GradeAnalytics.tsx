@@ -46,6 +46,7 @@ export default function GradeAnalyticsPage({ llmAvailable }: Props) {
   const loadDatasets = (select?: number) =>
     api.gaDatasets().then((ds) => {
       setDatasets(ds);
+      if (!ds.length && select === undefined) setSource("platform");  // nothing uploaded: show the platform's own results
       setDatasetId((cur) => select ?? (ds.some((d) => d.id === cur) ? cur : ds[0]?.id ?? null));
     }).catch((e) => setError(e.message)).finally(() => setDatasetsLoaded(true));
 

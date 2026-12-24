@@ -89,7 +89,7 @@ function Grades({ group, onGroupsChange }: { group: string; onGroupsChange: (g: 
           </div>
           <div className="row">
             <button className="btn" onClick={() => setImporting(true)}>⬆ Импорт студентов</button>
-            <button className="btn" onClick={() => setDemo(true)}>Заполнить демо-оценками</button>
+            <button className="btn" onClick={() => setDemo(true)}>Демо-данные</button>
             <button className="btn" onClick={() => download("xlsx")}>⬇ Excel</button>
             <button className="btn" onClick={() => download("csv")}>⬇ CSV</button>
           </div>

@@ -36,7 +36,7 @@ export interface TestResult { args: unknown[]; expected: unknown; actual: unknow
 export interface Issue { severity: "error" | "warning" | "info"; line: number | null; message: string; tag: string; label?: string }
 export type FallbackKind = "busy" | "quota" | "timeout" | "region" | "other";
 export interface Review {
-  mode: "llm" | "heuristic" | "seed"; model?: string | null; score: number; correctness: number; quality: number;
+  mode: "llm" | "heuristic" | "seed" | "demo"; model?: string | null; score: number; correctness: number; quality: number;
   style: number; edge_cases: number; summary: string; issues: Issue[]; error_tags: string[];
   /** Teachers only: the raw reason the AI review failed. */
   fallback_reason?: string | null;

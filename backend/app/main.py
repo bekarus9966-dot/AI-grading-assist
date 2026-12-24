@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import adaptive, analytics, grading, insights, llm, notify, oulad, reviewer, uploads
+from . import adaptive, analytics, demogrades, grading, insights, llm, notify, oulad, reviewer, uploads
 from .auth import AUTH_ENABLED, CurrentUser, current_user, require_teacher
 from .routes import router as course_router, student_group, task_for
 from .ga_api import router as ga_router
@@ -237,7 +237,8 @@ def create_submission(body: SubmissionIn, background: BackgroundTasks, user: Cur
         task = task_for(db, body.task_id, user)
         if db.one("SELECT id FROM students WHERE id = :id", id=student_id) is None:
             raise HTTPException(404, "Студент не найден")
-        used = db.scalar("SELECT COUNT(*) FROM submissions WHERE task_id = :t AND student_id = :s", t=body.task_id, s=student_id)
+        used = db.scalar("SELECT COUNT(*) FROM submissions WHERE task_id = :t AND student_id = :s "
+                         "AND (code_hash IS NULL OR code_hash NOT LIKE :demo)", t=body.task_id, s=student_id, demo=demogrades.MARK)
     if not user.is_teacher and task.get("max_attempts") and used >= task["max_attempts"]:
         raise HTTPException(409, f"Попытки по заданию закончились ({used} из {task['max_attempts']})")
     tests = [t.model_dump() for t in body.test_results] or _unfinished_tests(task, body.stderr)
